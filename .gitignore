@@ -1,0 +1,6 @@
+__pycache__/
+.venv/
+recibidos/
+
+# Guia interna del equipo (explica todo sin documentacion segura)
+GUIA-ESTUDIO.md
