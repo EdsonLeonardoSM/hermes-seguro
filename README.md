@@ -1,0 +1,114 @@
+# Hermes — Comunicación segura entre dos equipos
+
+Hermes es un sistema en Python para enviar un **mensaje de texto o un archivo de cualquier tipo** de una computadora a otra dentro de la misma red, de forma cifrada y comprobando que llegue sin alteraciones.
+
+Proyecto final de **Seguridad en Sistemas de Cómputo I** — Ingeniería en Sistemas Computacionales, 7.º A, Universidad Autónoma de Aguascalientes.
+Docente: Arturo Ocampo Silva.
+
+**Equipo:** Diana Ruth Gutiérrez Márquez · Alonso Herrera Benavides · Edson Leonardo Sánchez Montalvo
+
+---
+
+## Características
+- Envío de mensajes escritos o archivos de cualquier extensión (PDF, imágenes, ZIP, etc.)
+- Cifrado híbrido: **Camellia-256** para el contenido y **RSA-2048** para el password
+- Tres hashes de integridad: **SHA-384** (mensaje original), **SHA-512** (mensaje cifrado) y **BLAKE2** (password cifrado)
+- Captura de la **MAC address** del receptor
+- El receptor valida cada hash; si algo no coincide, alerta y borra el mensaje
+- **Modo prueba** en el emisor para alterar el paquete a propósito y ver las alertas
+- Interfaz de consola con menú
+
+## Cómo funciona
+
+```mermaid
+sequenceDiagram
+    participant E as Emisor
+    participant R as Receptor
+    R->>R: Genera llaves RSA (pública y privada)
+    E->>E: Pide la IP y captura la MAC del receptor
+    E->>R: Pide la llave pública
+    R-->>E: Envía la llave pública
+    E->>E: SHA-384 del mensaje original
+    E->>E: Cifra el mensaje con Camellia (password aleatorio)
+    E->>E: Cifra el password con RSA (llave pública)
+    E->>E: SHA-512 del mensaje cifrado y BLAKE2 del password cifrado
+    E->>R: Envía el paquete
+    R->>R: Valida BLAKE2 → descifra password → valida SHA-512
+    R->>R: Descifra el mensaje → valida SHA-384
+    R-->>E: Resultado (sistema listo o alerta)
+```
+
+### Emisor
+1. Pide la IP del receptor, captura su MAC y le pide su llave pública RSA
+2. Captura un mensaje o un archivo
+3. Calcula el SHA-384 del mensaje original
+4. Genera un password aleatorio, cifra el mensaje con Camellia y cifra el password con RSA
+5. Calcula el SHA-512 del mensaje cifrado
+6. Calcula el BLAKE2 del password cifrado y envía todo
+
+### Receptor
+1. Valida el BLAKE2 del password cifrado. Si no coincide: **comunicación alterada**, borra el mensaje
+2. Descifra el password con su llave privada RSA
+3. Valida el SHA-512 del mensaje cifrado. Si no coincide: error, borra el mensaje
+4. Descifra el mensaje con Camellia y elimina el archivo cifrado
+5. Valida el SHA-384 del mensaje descifrado. Si coincide: **sistema listo**; si no: **vulneración**, borra el mensaje
+
+> El archivo cifrado se elimina cuando ya no se necesita (después de descifrar el mensaje), no antes, porque la validación SHA-512 y el descifrado lo usan.
+
+## Algoritmos
+| Uso | Algoritmo | Detalle |
+|---|---|---|
+| Cifrar el mensaje | Camellia | Llave de 256 bits, modo CBC, IV aleatorio, relleno PKCS7 |
+| Cifrar el password | RSA | 2048 bits, relleno OAEP con SHA-256 |
+| Integridad del original | SHA-384 | |
+| Integridad del cifrado | SHA-512 | |
+| Integridad del password cifrado | BLAKE2b | |
+
+## Requisitos
+- Python 3.10 o superior
+- Dos computadoras en la **misma red** (mismo WiFi o hotspot del celular)
+
+## Instalación (PowerShell)
+```powershell
+git clone https://github.com/<usuario>/hermes-seguro.git
+cd hermes-seguro
+pip install -r requirements.txt
+```
+
+## Uso
+1. **En la computadora receptora** (primero):
+   ```powershell
+   python src\receptor.py
+   ```
+   Muestra su IP y se queda esperando. Si Windows pregunta por el firewall, permitir el acceso en **redes privadas**.
+2. **En la computadora emisora:**
+   ```powershell
+   python src\emisor.py
+   ```
+   Escribir la IP del receptor y elegir una opción del menú:
+   - `1` Enviar mensaje de texto
+   - `2` Enviar archivo (se puede arrastrar el archivo a la terminal)
+   - `3` Modo prueba: altera el password cifrado, el mensaje cifrado o el hash SHA-384 para ver cómo responde el receptor
+
+Los archivos recibidos quedan en la carpeta `recibidos\`.
+
+### Problemas comunes
+- **No conecta:** revisar que las dos computadoras estén en la misma red. Algunas redes escolares bloquean la comunicación entre equipos; en ese caso usar el hotspot de un celular.
+- **"No se pudo descifrar":** el receptor se reinició y generó llaves nuevas. Cerrar y volver a abrir el emisor.
+
+## Estructura
+```
+hermes-seguro/
+├── src/
+│   ├── cripto.py      Hashes, Camellia y RSA
+│   ├── red.py         Conexión por sockets, MAC e IP
+│   ├── emisor.py      Programa del emisor
+│   └── receptor.py    Programa del receptor
+├── docs/
+│   ├── DOCUMENTACION.md   Documento del proyecto
+│   └── XTZ-REFERENCIA.md  Referencia de la documentación segura
+└── requirements.txt
+```
+
+## Documentación
+El código está documentado de forma segura con identificadores `[XTZ-XX]`. Su explicación está en [docs/XTZ-REFERENCIA.md](docs/XTZ-REFERENCIA.md), y el documento completo del proyecto en [docs/DOCUMENTACION.md](docs/DOCUMENTACION.md).
