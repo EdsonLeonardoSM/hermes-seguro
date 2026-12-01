@@ -5,6 +5,21 @@ import os
 import cripto
 import red
 
+# [XTZ-26]
+TAMANO_MAXIMO_ARCHIVO = 100 * 1024 * 1024
+
+
+def pedir_ip():
+    while True:
+        ip = input("IP del receptor: ").strip()
+        if red.es_ip_valida(ip):
+            return ip
+        print("IP no valida. Ejemplo: 192.168.1.10")
+
+
+def preguntar_si(pregunta):
+    return input(f"{pregunta} (s/n): ").strip().lower() == "s"
+
 
 # [XTZ-20]
 def a_base64(datos):
@@ -17,10 +32,22 @@ def cambiar_un_byte(texto_base64):
     return a_base64(bytes(datos))
 
 
+# [XTZ-27]
+def pedir_llave(ip):
+    pem = red.enviar_y_recibir(ip, b"PEDIR_LLAVE")
+    llave_publica = cripto.pem_a_llave_publica(pem)
+    return pem, llave_publica
+
+
+def confirmar_huella(pem):
+    print(f"Huella de la llave publica: {cripto.huella_llave(pem)}")
+    return preguntar_si("¿Es igual a la huella que muestra el receptor?")
+
+
 # [XTZ-21]
 def conectar_con_receptor():
     print("\n=== PASO 1: Intercambio y red ===")
-    ip = input("IP del receptor: ").strip()
+    ip = pedir_ip()
 
     mac = red.obtener_mac(ip)
     if mac:
@@ -28,11 +55,26 @@ def conectar_con_receptor():
     else:
         print("MAC del receptor: no encontrada (revisa que esten en la misma red)")
 
-    pem = red.enviar_y_recibir(ip, b"PEDIR_LLAVE")
-    llave_publica = cripto.pem_a_llave_publica(pem)
+    pem, llave_publica = pedir_llave(ip)
     print("Llave publica RSA recibida:")
     print(pem.decode("ascii"))
-    return ip, llave_publica
+    if not confirmar_huella(pem):
+        raise ValueError("la huella no coincide, la llave no es del receptor")
+    return ip, mac, pem
+
+
+# [XTZ-28]
+def revisar_receptor(ip, mac, pem):
+    mac_actual = red.obtener_mac(ip)
+    if mac and mac_actual and mac_actual != mac:
+        raise ValueError(f"la MAC del receptor cambio ({mac} -> {mac_actual}), posible suplantacion")
+
+    pem_actual, llave_publica = pedir_llave(ip)
+    if pem_actual != pem:
+        print("\nAVISO: la llave del receptor cambio (¿se reinicio el receptor?)")
+        if not confirmar_huella(pem_actual):
+            raise ValueError("la huella no coincide, envio cancelado")
+    return pem_actual, llave_publica
 
 
 # [XTZ-22]
@@ -41,10 +83,16 @@ def capturar_contenido(opcion):
     if opcion == "2":
         ruta = input("Ruta del archivo (puedes arrastrarlo aqui): ")
         ruta = ruta.strip().strip('"').strip("'")
+        if not os.path.isfile(ruta):
+            raise ValueError("el archivo no existe o no es un archivo")
+        if os.path.getsize(ruta) > TAMANO_MAXIMO_ARCHIVO:
+            raise ValueError("el archivo pesa mas de 100 MB")
         with open(ruta, "rb") as archivo:
             return os.path.basename(ruta), archivo.read()
 
     texto = input("Escribe el mensaje: ")
+    if not texto.strip():
+        raise ValueError("el mensaje esta vacio")
     return "mensaje.txt", texto.encode("utf-8")
 
 
@@ -94,14 +142,14 @@ def alterar_paquete(paquete):
     elif opcion == "3":
         paquete["sha384_original"] = cripto.hash_sha384(b"mensaje falso")
     else:
-        print("Opcion no valida, el paquete se envia sin alterar")
+        raise ValueError("opcion de modo prueba no valida, envio cancelado")
 
 
 # [XTZ-25]
 def main():
     print("========== HERMES - EMISOR ==========")
     try:
-        ip, llave_publica = conectar_con_receptor()
+        ip, mac, pem = conectar_con_receptor()
     except (OSError, ValueError) as error:
         print(f"No se pudo conectar con el receptor: {error}")
         return
@@ -121,14 +169,21 @@ def main():
 
         try:
             nombre, datos = capturar_contenido(opcion)
+            pem, llave_publica = revisar_receptor(ip, mac, pem)
             paquete = armar_paquete(nombre, datos, llave_publica)
             if opcion == "3":
                 alterar_paquete(paquete)
             respuesta = red.enviar_y_recibir(ip, json.dumps(paquete).encode("utf-8"))
-            print(f"\nRespuesta del receptor: {respuesta.decode('utf-8')}")
-        except OSError as error:
+            if respuesta:
+                print(f"\nRespuesta del receptor: {respuesta.decode('utf-8', errors='replace')}")
+            else:
+                print("\nEl receptor no respondio (rechazo la conexion)")
+        except (OSError, ValueError) as error:
             print(f"Error: {error}")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        print("\nEmisor cerrado")
