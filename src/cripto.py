@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import os
 
 from cryptography.hazmat.decrepit.ciphers.algorithms import Camellia
@@ -23,9 +24,17 @@ def hash_blake2(datos):
     return hashlib.blake2b(datos).hexdigest()
 
 
+# [XTZ-40]
+def hashes_iguales(hash_calculado, hash_recibido):
+    return hmac.compare_digest(hash_calculado, hash_recibido)
+
+
 # [XTZ-04]
+TAMANO_PASSWORD = 32
+
+
 def generar_password():
-    return os.urandom(32)
+    return os.urandom(TAMANO_PASSWORD)
 
 
 # [XTZ-05]
@@ -61,8 +70,22 @@ def llave_publica_a_pem(llave_publica):
     )
 
 
+TAMANO_MINIMO_RSA = 2048
+
+
 def pem_a_llave_publica(pem):
-    return serialization.load_pem_public_key(pem)
+    llave = serialization.load_pem_public_key(pem)
+    if not isinstance(llave, rsa.RSAPublicKey):
+        raise ValueError("la llave recibida no es RSA")
+    if llave.key_size < TAMANO_MINIMO_RSA:
+        raise ValueError(f"la llave RSA mide {llave.key_size} bits, minimo {TAMANO_MINIMO_RSA}")
+    return llave
+
+
+# [XTZ-41]
+def huella_llave(pem):
+    huella = hashlib.sha256(pem).hexdigest()[:16].upper()
+    return " ".join(huella[i:i + 4] for i in range(0, 16, 4))
 
 
 # [XTZ-09]
