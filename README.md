@@ -16,6 +16,9 @@ Docente: Arturo Ocampo Silva.
 - Captura de la **MAC address** del receptor
 - El receptor valida cada hash; si algo no coincide, alerta y borra el mensaje
 - **Modo prueba** en el emisor para alterar el paquete a propósito y ver las alertas
+- **Validaciones** de todo lo que entra (paquetes, nombres de archivo, IP, llaves, archivos): ningún dato malformado cierra los programas
+- **Huella de la llave pública** para confirmar que se habla con el receptor correcto, y revisión de la MAC antes de cada envío
+- Rechazo de paquetes repetidos (replay)
 - Interfaz de consola con menú
 
 ## Cómo funciona
@@ -28,6 +31,7 @@ sequenceDiagram
     E->>E: Pide la IP y captura la MAC del receptor
     E->>R: Pide la llave pública
     R-->>E: Envía la llave pública
+    E->>E: Valida la llave y compara su huella con la del receptor
     E->>E: SHA-384 del mensaje original
     E->>E: Cifra el mensaje con Camellia (password aleatorio)
     E->>E: Cifra el password con RSA (llave pública)
@@ -80,28 +84,30 @@ pip install -r requirements.txt
    ```powershell
    python src\receptor.py
    ```
-   Muestra su IP y se queda esperando. Si Windows pregunta por el firewall, permitir el acceso en **redes privadas**.
+   Muestra su IP y la **huella** de su llave pública, y se queda esperando. Si Windows pregunta por el firewall, permitir el acceso en **redes privadas**.
 2. **En la computadora emisora:**
    ```powershell
    python src\emisor.py
    ```
-   Escribir la IP del receptor y elegir una opción del menú:
+   Escribir la IP del receptor, comparar la huella con la que muestra el receptor (si es igual, contestar `s`) y elegir una opción del menú:
    - `1` Enviar mensaje de texto
    - `2` Enviar archivo (se puede arrastrar el archivo a la terminal)
    - `3` Modo prueba: altera el password cifrado, el mensaje cifrado o el hash SHA-384 para ver cómo responde el receptor
 
-Los archivos recibidos quedan en la carpeta `recibidos\`.
+Los archivos recibidos quedan en la carpeta `recibidos\`, con la fecha y hora al inicio del nombre.
 
 ### Problemas comunes
 - **No conecta:** revisar que las dos computadoras estén en la misma red. Algunas redes escolares bloquean la comunicación entre equipos; en ese caso usar el hotspot de un celular.
-- **"No se pudo descifrar":** el receptor se reinició y generó llaves nuevas. Cerrar y volver a abrir el emisor.
+- **"La llave del receptor cambió":** el receptor se reinició y generó llaves nuevas. Comparar la huella nueva y contestar `s`.
+- **"No se pudo abrir el puerto 5000":** ya hay un receptor abierto en esa computadora. Cerrarlo primero.
+- **"La MAC del receptor cambió":** otro equipo está respondiendo en esa IP. Revisar la red antes de enviar.
 
 ## Estructura
 ```
 hermes-seguro/
 ├── src/
-│   ├── cripto.py      Hashes, Camellia y RSA
-│   ├── red.py         Conexión por sockets, MAC e IP
+│   ├── cripto.py      Hashes, Camellia, RSA y huella de la llave
+│   ├── red.py         Conexión por sockets, MAC, IP y límites de red
 │   ├── emisor.py      Programa del emisor
 │   └── receptor.py    Programa del receptor
 ├── docs/
