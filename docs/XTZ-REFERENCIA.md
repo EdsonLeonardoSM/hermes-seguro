@@ -24,8 +24,8 @@ Camellia se importa desde `cryptography.hazmat.decrepit`: desde la versión 47 d
 
 | ID | Función | Qué hace |
 |---|---|---|
-| XTZ-10 | `PUERTO`, `TAMANO_BLOQUE`, `TAMANO_MAXIMO`, `TIEMPO_LIMITE` | Puerto TCP 5000, lectura de 64 KB, máximo 150 MB por conexión y 30 segundos de espera máxima sin recibir datos |
-| XTZ-11 | `recibir_todo` | Lee de la conexión hasta que el otro lado termina de enviar. Si llegan más de `TAMANO_MAXIMO` bytes, corta con error |
+| XTZ-10 | `PUERTO`, `TAMANO_BLOQUE`, `TAMANO_MAXIMO`, `TIEMPO_LIMITE`, `TIEMPO_MAXIMO_CONEXION` | Puerto TCP 5000, lectura de 64 KB, máximo 150 MB por conexión, 30 segundos de espera máxima sin recibir datos y 5 minutos (300 s) de duración máxima por conexión |
+| XTZ-11 | `recibir_todo` | Lee de la conexión hasta que el otro lado termina de enviar. Si llegan más de `TAMANO_MAXIMO` bytes, corta con `ValueError`; si la conexión pasa de `TIEMPO_MAXIMO_CONEXION`, corta con `TimeoutError`. Lo usan el receptor y el emisor |
 | XTZ-12 | `enviar_y_recibir` | Abre una conexión, envía los datos, avisa que terminó y espera la respuesta. Cada intercambio usa su propia conexión |
 | XTZ-13 | `obtener_mac` | Hace un `ping` para que Windows resuelva la IP por ARP y luego lee la MAC con `arp -a <ip>`. Cada comando tiene 5 segundos máximo. Regresa la MAC en minúsculas con guiones, o `None`. Solo funciona si los equipos están en la misma red local |
 | XTZ-14 | `obtener_mi_ip` | Muestra la IP local del receptor para que el emisor sepa a cuál conectarse. No envía datos a internet |

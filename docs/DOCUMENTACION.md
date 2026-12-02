@@ -190,8 +190,8 @@ Para cumplir el punto 14 de la rúbrica, el código fuente **no contiene comenta
 | XTZ-09 | cripto | `cifrar_rsa` / `descifrar_rsa` | RSA con relleno OAEP y SHA-256 |
 | XTZ-40 | cripto | `hashes_iguales` | Comparación de hashes en tiempo constante |
 | XTZ-41 | cripto | `huella_llave` | Huella corta de la llave pública para compararla en las dos pantallas |
-| XTZ-10 | red | `PUERTO`, `TAMANO_BLOQUE`, `TAMANO_MAXIMO`, `TIEMPO_LIMITE` | Puerto 5000, bloques de 64 KB, máximo 150 MB y 30 s de espera |
-| XTZ-11 | red | `recibir_todo` | Lee hasta que el otro lado termina de enviar, sin pasar del máximo |
+| XTZ-10 | red | `PUERTO`, `TAMANO_BLOQUE`, `TAMANO_MAXIMO`, `TIEMPO_LIMITE`, `TIEMPO_MAXIMO_CONEXION` | Puerto 5000, bloques de 64 KB, máximo 150 MB, 30 s de espera sin datos y 5 minutos por conexión |
+| XTZ-11 | red | `recibir_todo` | Lee hasta que el otro lado termina de enviar, sin pasar del tamaño ni del tiempo máximo |
 | XTZ-12 | red | `enviar_y_recibir` | Una conexión por intercambio: envía, cierra escritura y espera respuesta |
 | XTZ-13 | red | `obtener_mac` | `ping` + `arp -a` para obtener la MAC de la contraparte |
 | XTZ-14 | red | `obtener_mi_ip` | IP local del receptor para mostrarla en pantalla |
@@ -229,6 +229,7 @@ Además de los pasos de la rúbrica, el sistema valida toda la información que 
 | Password de un tamaño distinto al esperado | Después de descifrarlo, debe medir 32 bytes | `[XTZ-32]` |
 | Ataque de tiempo al comparar hashes | Comparación en tiempo constante | `[XTZ-40]` |
 | Conexión que no envía nada (congela al receptor) | Cada conexión tiene 30 s máximo de espera sin datos | `[XTZ-10]`, `[XTZ-34]` |
+| Conexión que manda un byte cada pocos segundos para no soltarse nunca | Cada conexión dura máximo 5 minutos en total | `[XTZ-10]`, `[XTZ-11]` |
 | Envío gigante para llenar la memoria | Máximo 150 MB por conexión | `[XTZ-11]` |
 | Conexión cortada a medio envío o cualquier error inesperado | Se descarta esa conexión y el receptor sigue escuchando | `[XTZ-34]` |
 | Puerto ocupado por otro programa | Mensaje claro en vez de error | `[XTZ-34]` |
@@ -245,8 +246,9 @@ Además de los pasos de la rúbrica, el sistema valida toda la información que 
 | Mensaje vacío, archivo inexistente o de más de 100 MB | Se rechaza y se regresa al menú | `[XTZ-22]` |
 | Opción no válida en el menú o en el modo prueba | Se avisa y no se envía nada | `[XTZ-24]`, `[XTZ-25]` |
 | `ping` o `arp` que no responden | 5 segundos máximo por comando | `[XTZ-13]` |
+| Receptor falso que responde con datos gigantes o muy lentos | Las mismas reglas de 150 MB y 5 minutos se aplican a lo que recibe el emisor | `[XTZ-11]` |
 
-**Límites conocidos.** Los hashes comprueban **integridad**, no **autenticidad**: alguien que conozca la llave pública del receptor puede armar un paquete propio con hashes correctos. Para evitarlo haría falta firma digital del emisor, que no forma parte de la rúbrica. La comparación de la huella reduce el riesgo de que un tercero se haga pasar por el receptor.
+**Límites conocidos.** Los hashes comprueban **integridad**, no **autenticidad**: alguien que conozca la llave pública del receptor puede armar un paquete propio con hashes correctos. Para evitarlo haría falta firma digital del emisor, que no forma parte de la rúbrica. La comparación de la huella reduce el riesgo de que un tercero se haga pasar por el receptor. Además, el receptor atiende una conexión a la vez: cada conexión lenta se corta (30 s sin datos o 5 minutos en total), pero un atacante que las repite sin parar puede mantenerlo ocupado (negación de servicio). Eso se controla con un firewall, fuera del programa.
 
 ### 3.9 Pruebas realizadas
 
@@ -289,6 +291,28 @@ Además de los pasos de la rúbrica, el sistema valida toda la información que 
 | Reiniciar el receptor con el emisor abierto | Aviso de llave nueva; con la huella confirmada, envío correcto | Correcto |
 | Archivo binario de 300 KB | Llega idéntico al original | Correcto |
 | Las 3 alteraciones del modo prueba | Cada una detectada en su paso | Correcto |
+
+**Pruebas en red virtual con Docker** (1 de diciembre de 2026). Se armó una red de contenedores con Python 3.10 (la versión mínima): un receptor, un emisor, un equipo atacante y ocho receptores falsos, cada uno con su propia IP y MAC. Se usó el código real de `src/` sin cambios, y los tiempos límite se probaron con su valor real. Resultado: todas las pruebas pasaron.
+
+| Prueba | Resultado esperado | Resultado |
+|---|---|---|
+| 51 paquetes manipulados (formato, hashes, base64, cifrado, password, nombres de archivo) | Cada uno rechazado con su alerta, o guardado con nombre limpio dentro de `recibidos` | Correcto |
+| Búsqueda de archivos escritos fuera de `recibidos` | Ninguno | Correcto |
+| 50 conexiones al mismo tiempo, escaneo de puertos y conexión cortada con RST | El receptor responde a todas y sigue funcionando | Correcto |
+| Conexión que no envía nada | Se suelta a los 30.0 s | Correcto |
+| Conexión que manda un byte cada 20 s | Se corta al pasar los 5 minutos; el receptor sigue funcionando | Correcto |
+| Envío de 150 MB + 1 byte / exactamente 150 MB | El primero se corta; el segundo se lee y se rechaza | Correcto |
+| MAC del receptor capturada por el emisor | `02-42-ac-1e-00-0a` (la MAC real del contenedor) | Correcto |
+| Huella vista en el emisor | Igual a la del receptor | Correcto |
+| Otro equipo toma la IP del receptor con otra MAC (ARP spoofing) | El emisor detecta el cambio de MAC y cancela | Correcto |
+| Texto con acentos, ñ y emoji; texto de 500 000 caracteres | Sistema listo, texto idéntico | Correcto |
+| Archivos de 1 MB, vacío, con ñ en el nombre y de exactamente 100 MB | Llegan idénticos (SHA-256 igual) | Correcto |
+| Archivo de 100 MB + 1 byte, carpeta, archivo inexistente, archivo sin permiso | Error y regreso al menú | Correcto |
+| 7 IPs inválidas, IP sin receptor, IP sin equipo, IP fuera de la red | Se vuelve a pedir o "No se pudo conectar" | Correcto |
+| Receptores falsos: llave de 1024 bits, llave que no es RSA, basura, vacío, 200 MB, goteo, sin respuesta, respuesta binaria | Llave rechazada, corte por tamaño o tiempo, o error; el emisor no se cae | Correcto |
+| Programa receptor cerrado y reabierto / laptop receptora apagada y prendida | Error, regreso al menú, aviso de llave nueva y envío correcto al confirmar la huella | Correcto |
+| Fin de entrada y Ctrl+C en cada pregunta del emisor; Ctrl+C en el receptor | "Emisor cerrado" / "Receptor cerrado", sin errores | Correcto |
+| Revisión final de los logs y de `recibidos` | Ningún error de Python, ningún `.cifrado` sobrante | Correcto |
 
 ### 3.10 Manual de uso
 1. Instalar dependencias: `pip install -r requirements.txt`
