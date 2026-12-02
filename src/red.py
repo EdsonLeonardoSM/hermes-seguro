@@ -3,18 +3,21 @@ import os
 import re
 import socket
 import subprocess
+import time
 
 # [XTZ-10]
 PUERTO = 5000
 TAMANO_BLOQUE = 65536
 TAMANO_MAXIMO = 150 * 1024 * 1024
 TIEMPO_LIMITE = 30
+TIEMPO_MAXIMO_CONEXION = 300
 
 
 # [XTZ-11]
 def recibir_todo(conexion):
     partes = []
     total = 0
+    hora_limite = time.monotonic() + TIEMPO_MAXIMO_CONEXION
     while True:
         bloque = conexion.recv(TAMANO_BLOQUE)
         if not bloque:
@@ -22,6 +25,8 @@ def recibir_todo(conexion):
         total += len(bloque)
         if total > TAMANO_MAXIMO:
             raise ValueError("los datos superan el tamano maximo permitido")
+        if time.monotonic() > hora_limite:
+            raise TimeoutError("la conexion tardo demasiado")
         partes.append(bloque)
     return b"".join(partes)
 
