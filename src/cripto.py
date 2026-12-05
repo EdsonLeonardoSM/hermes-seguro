@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import os
 
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.decrepit.ciphers.algorithms import Camellia
 from cryptography.hazmat.primitives import hashes, padding, serialization
 from cryptography.hazmat.primitives.asymmetric import padding as padding_rsa
@@ -74,7 +75,10 @@ TAMANO_MINIMO_RSA = 2048
 
 
 def pem_a_llave_publica(pem):
-    llave = serialization.load_pem_public_key(pem)
+    try:
+        llave = serialization.load_pem_public_key(pem)
+    except (ValueError, UnsupportedAlgorithm, TypeError):
+        raise ValueError("la llave recibida no es valida")
     if not isinstance(llave, rsa.RSAPublicKey):
         raise ValueError("la llave recibida no es RSA")
     if llave.key_size < TAMANO_MINIMO_RSA:
@@ -84,8 +88,8 @@ def pem_a_llave_publica(pem):
 
 # [XTZ-41]
 def huella_llave(pem):
-    huella = hashlib.sha256(pem).hexdigest()[:16].upper()
-    return " ".join(huella[i:i + 4] for i in range(0, 16, 4))
+    huella = hashlib.sha256(pem).hexdigest()[:32].upper()
+    return " ".join(huella[i:i + 4] for i in range(0, 32, 4))
 
 
 # [XTZ-09]
@@ -102,3 +106,26 @@ def cifrar_rsa(llave_publica, datos):
 
 def descifrar_rsa(llave_privada, datos_cifrados):
     return llave_privada.decrypt(datos_cifrados, RELLENO_RSA)
+
+
+# [XTZ-42]
+RELLENO_FIRMA = padding_rsa.PSS(
+    mgf=padding_rsa.MGF1(hashes.SHA256()),
+    salt_length=padding_rsa.PSS.MAX_LENGTH,
+)
+
+
+def texto_firmado(nombre, sha512_cifrado, blake2_password):
+    return "\n".join([sha512_cifrado, blake2_password, nombre]).encode("utf-8")
+
+
+def firmar(llave_privada, datos):
+    return llave_privada.sign(datos, RELLENO_FIRMA, hashes.SHA256())
+
+
+def firma_valida(llave_publica, firma, datos):
+    try:
+        llave_publica.verify(firma, datos, RELLENO_FIRMA, hashes.SHA256())
+        return True
+    except InvalidSignature:
+        return False

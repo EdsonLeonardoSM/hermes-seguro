@@ -10,7 +10,8 @@ PUERTO = 5000
 TAMANO_BLOQUE = 65536
 TAMANO_MAXIMO = 150 * 1024 * 1024
 TIEMPO_LIMITE = 30
-TIEMPO_MAXIMO_CONEXION = 300
+TIEMPO_MAXIMO_CONEXION = 900
+TIEMPO_ESPERA_RESPUESTA = 120
 
 
 # [XTZ-11]
@@ -33,7 +34,7 @@ def recibir_todo(conexion):
 
 # [XTZ-12]
 def enviar_y_recibir(ip, datos):
-    with socket.create_connection((ip, PUERTO), timeout=60) as conexion:
+    with socket.create_connection((ip, PUERTO), timeout=TIEMPO_ESPERA_RESPUESTA) as conexion:
         conexion.sendall(datos)
         conexion.shutdown(socket.SHUT_WR)
         return recibir_todo(conexion)
@@ -62,7 +63,11 @@ def obtener_mi_ip():
             prueba.connect(("8.8.8.8", 80))
             return prueba.getsockname()[0]
         except OSError:
-            return socket.gethostbyname(socket.gethostname())
+            pass
+    try:
+        return socket.gethostbyname(socket.gethostname())
+    except OSError:
+        return "127.0.0.1"
 
 
 # [XTZ-15]
@@ -72,3 +77,9 @@ def es_ip_valida(texto):
         return True
     except ValueError:
         return False
+
+
+# [XTZ-16]
+def texto_para_consola(datos):
+    texto = datos.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    return "".join(c if c.isprintable() or c in "\n\t" else "?" for c in texto)

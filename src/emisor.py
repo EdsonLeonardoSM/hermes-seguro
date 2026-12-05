@@ -57,7 +57,7 @@ def conectar_con_receptor():
 
     pem, llave_publica = pedir_llave(ip)
     print("Llave publica RSA recibida:")
-    print(pem.decode("ascii"))
+    print(red.texto_para_consola(pem))
     if not confirmar_huella(pem):
         raise ValueError("la huella no coincide, la llave no es del receptor")
     return ip, mac, pem
@@ -66,7 +66,11 @@ def conectar_con_receptor():
 # [XTZ-28]
 def revisar_receptor(ip, mac, pem):
     mac_actual = red.obtener_mac(ip)
-    if mac and mac_actual and mac_actual != mac:
+    if mac and not mac_actual:
+        print("\nAVISO: no se pudo revisar la MAC del receptor")
+        if not preguntar_si("¿Enviar de todos modos?"):
+            raise ValueError("envio cancelado, no se pudo revisar la MAC")
+    elif mac and mac_actual != mac:
         raise ValueError(f"la MAC del receptor cambio ({mac} -> {mac_actual}), posible suplantacion")
 
     pem_actual, llave_publica = pedir_llave(ip)
@@ -97,7 +101,7 @@ def capturar_contenido(opcion):
 
 
 # [XTZ-23]
-def armar_paquete(nombre, datos, llave_publica):
+def armar_paquete(nombre, datos, llave_publica, llave_privada_emisor, pem_emisor):
     print("\n=== PASO 3: Hash SHA-384 del mensaje original ===")
     sha384_original = cripto.hash_sha384(datos)
     print(sha384_original)
@@ -117,6 +121,13 @@ def armar_paquete(nombre, datos, llave_publica):
     blake2_password = cripto.hash_blake2(password_cifrado)
     print(blake2_password)
 
+    # [XTZ-43]
+    print("\n=== FIRMA: Firma RSA-PSS del emisor ===")
+    firma = cripto.firmar(
+        llave_privada_emisor, cripto.texto_firmado(nombre, sha512_cifrado, blake2_password)
+    )
+    print(f"Firma: {len(firma)} bytes")
+
     return {
         "nombre": nombre,
         "mensaje_cifrado": a_base64(mensaje_cifrado),
@@ -124,6 +135,8 @@ def armar_paquete(nombre, datos, llave_publica):
         "sha384_original": sha384_original,
         "sha512_cifrado": sha512_cifrado,
         "blake2_password": blake2_password,
+        "llave_emisor": pem_emisor.decode("ascii"),
+        "firma": a_base64(firma),
     }
 
 
@@ -148,6 +161,12 @@ def alterar_paquete(paquete):
 # [XTZ-25]
 def main():
     print("========== HERMES - EMISOR ==========")
+    llave_privada_emisor, llave_publica_emisor = cripto.generar_llaves_rsa()
+    pem_emisor = cripto.llave_publica_a_pem(llave_publica_emisor)
+    print("Llaves RSA del emisor generadas (para firmar)")
+    print(f"Huella de la llave del emisor: {cripto.huella_llave(pem_emisor)}")
+    print("El receptor la pedira confirmar en el primer envio")
+
     try:
         ip, mac, pem = conectar_con_receptor()
     except (OSError, ValueError) as error:
@@ -170,12 +189,12 @@ def main():
         try:
             nombre, datos = capturar_contenido(opcion)
             pem, llave_publica = revisar_receptor(ip, mac, pem)
-            paquete = armar_paquete(nombre, datos, llave_publica)
+            paquete = armar_paquete(nombre, datos, llave_publica, llave_privada_emisor, pem_emisor)
             if opcion == "3":
                 alterar_paquete(paquete)
             respuesta = red.enviar_y_recibir(ip, json.dumps(paquete).encode("utf-8"))
             if respuesta:
-                print(f"\nRespuesta del receptor: {respuesta.decode('utf-8', errors='replace')}")
+                print(f"\nRespuesta del receptor: {red.texto_para_consola(respuesta[:1000])}")
             else:
                 print("\nEl receptor no respondio (rechazo la conexion)")
         except (OSError, ValueError) as error:
