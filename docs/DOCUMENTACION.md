@@ -90,18 +90,19 @@ El sistema usa **cifrado híbrido**:
 | Tecnología | Uso |
 |---|---|
 | Python 3.10+ | Lenguaje del sistema |
-| `cryptography` (≥ 47.0) | Camellia, RSA, relleno PKCS7 y OAEP |
+| `cryptography` (≥ 47.0) | Camellia, RSA, relleno PKCS7 y OAEP, firma RSA-PSS |
 | `hashlib` (librería estándar) | SHA-384, SHA-512 y BLAKE2b |
 | `socket` (librería estándar) | Comunicación TCP entre emisor y receptor (puerto 5000) |
 | `subprocess` + comandos `ping` y `arp` | Captura de la dirección MAC de la contraparte |
 | `json` y `base64` (librería estándar) | Empaquetado de los datos que viajan por la red |
+| `threading` (librería estándar) | Atender varias conexiones a la vez en el receptor |
 
 En la versión actual de `cryptography`, Camellia está en el módulo `cryptography.hazmat.decrepit`. Desde la versión 47 se movió ahí, y por eso se pide esa versión como mínima.
 
 ### 3.3 Arquitectura
 | Módulo | Responsabilidad |
 |---|---|
-| `src/cripto.py` | Funciones criptográficas: hashes, Camellia, RSA |
+| `src/cripto.py` | Funciones criptográficas: hashes, Camellia, RSA y firma RSA-PSS |
 | `src/red.py` | Envío y recepción por sockets, captura de MAC e IP local |
 | `src/emisor.py` | Pasos 1 a 6 de la rúbrica y modo prueba |
 | `src/receptor.py` | Pasos 9 a 13 de la rúbrica |
@@ -111,16 +112,23 @@ sequenceDiagram
     participant E as Emisor
     participant R as Receptor
     R->>R: Genera llaves RSA 2048
+    E->>E: Genera sus llaves RSA 2048 para firmar
     E->>E: Paso 1: IP y MAC del receptor
     E->>R: Paso 1: solicita llave pública
     R-->>E: Llave pública (PEM)
     E->>E: Pasos 2 a 6: captura, hashes y cifrado
-    E->>R: Paquete cifrado
+    E->>E: Firma RSA-PSS del paquete
+    E->>R: Paquete cifrado y firmado
+    R->>R: Validación de la firma y de la llave del emisor
     R->>R: Pasos 9 a 13: validación y descifrado
     R-->>E: Resultado
 ```
 
 Cada intercambio usa su propia conexión TCP: una para pedir la llave pública y otra para enviar el paquete. El receptor genera un par de llaves nuevo cada vez que se inicia; la llave privada solo existe en memoria y nunca se guarda en disco ni se envía. Al iniciar, el receptor muestra la **huella** de su llave pública para que el emisor la compare. Antes de cada envío, el emisor vuelve a pedir la llave, así que reiniciar el receptor no rompe la comunicación.
+
+El emisor también genera su propio par de llaves RSA al iniciar y muestra su huella. Con su llave privada firma cada paquete, y el receptor confirma la huella de la llave del emisor en el primer envío. Así cada lado confirma la identidad del otro.
+
+El receptor atiende cada conexión en su propio hilo, con máximo 5 conexiones a la vez y máximo 2 por equipo (IP). Así, una conexión lenta no bloquea a las demás y un solo equipo no puede ocupar todos los lugares. Los paquetes se validan de uno en uno para que la consola no se mezcle. `[XTZ-45]`
 
 ### 3.4 Emisor
 
@@ -135,7 +143,9 @@ Cada intercambio usa su propia conexión TCP: una para pedir la llave pública y
 
 El password nunca se muestra en pantalla ni viaja sin cifrar. Se genera uno nuevo en cada envío, así que dos envíos del mismo archivo producen resultados cifrados distintos.
 
-**Revisión antes de cada envío `[XTZ-28]`.** El emisor vuelve a leer la MAC del receptor y la compara con la del paso 1; si cambió, cancela el envío porque alguien podría estar suplantando al receptor. También vuelve a pedir la llave pública; si cambió (por ejemplo, porque se reinició el receptor), pide confirmar la huella nueva.
+**Firma digital del emisor `[XTZ-42]`, `[XTZ-43]`.** Después del paso 6, el emisor firma con su llave privada (RSA-PSS con SHA-256) el nombre del archivo, el SHA-512 del mensaje cifrado y el BLAKE2 del password cifrado. El paquete lleva la firma y la llave pública del emisor. Como el receptor revisa en los pasos 9 y 11 que esos hashes correspondan a los datos, la firma protege también el mensaje cifrado y el password cifrado. El SHA-384 no se firma a propósito: cambiarlo solo hace que el receptor rechace el mensaje, y así el modo prueba puede demostrar el paso 13.
+
+**Revisión antes de cada envío `[XTZ-28]`.** El emisor vuelve a leer la MAC del receptor y la compara con la del paso 1; si cambió, cancela el envío porque alguien podría estar suplantando al receptor. Si en el paso 1 se obtuvo la MAC pero ahora no se puede leer, avisa y pregunta si se envía de todos modos. También vuelve a pedir la llave pública; si cambió (por ejemplo, porque se reinició el receptor), pide confirmar la huella nueva.
 
 **Modo prueba.** Para demostrar las validaciones del receptor, el emisor puede alterar el paquete antes de enviarlo `[XTZ-24]`:
 - Alterar el password cifrado: falla la validación BLAKE2 (paso 9).
@@ -143,7 +153,14 @@ El password nunca se muestra en pantalla ni viaja sin cifrar. Se genera uno nuev
 - Alterar el hash SHA-384: falla la validación final (paso 13).
 
 ### 3.5 Receptor y validación
-Al recibir el paquete, el receptor primero revisa su formato (sección 3.8). Si es correcto, guarda el mensaje cifrado como archivo (`recibidos/<fecha>_<nombre>.cifrado`) y ejecuta los pasos en orden `[XTZ-32]`:
+Al recibir el paquete, el receptor primero revisa su formato (sección 3.8). Después valida al emisor `[XTZ-44]`:
+- Revisa que la firma sea válida. Si no, rechaza el paquete: alguien cambió el nombre, los hashes o los datos cifrados.
+- Si la llave del emisor es nueva (primer envío, o el emisor se reinició), muestra su huella y pregunta si es igual a la que muestra el emisor. Si se contesta que no, rechaza el paquete.
+- Solo se hace una pregunta de huella a la vez. Mientras nadie la contesta, los paquetes de otra llave nueva se rechazan sin preguntar, y los del emisor ya confirmado se siguen atendiendo con normalidad.
+
+Esta validación ocurre antes de descifrar nada. Así, un atacante no puede mandar paquetes modificados para ir adivinando el contenido de un mensaje capturado a partir de las respuestas del receptor (ataque de oráculo de relleno sobre CBC).
+
+Si todo es correcto, guarda el mensaje cifrado como archivo (`recibidos/<fecha>_<nombre>.cifrado`) y ejecuta los pasos en orden `[XTZ-32]`:
 
 | Paso | Rúbrica | Implementación | Si falla |
 |---|---|---|---|
@@ -153,11 +170,11 @@ Al recibir el paquete, el receptor primero revisa su formato (sección 3.8). Si 
 | 12 | Descifrado (6 pts) | Descifra el mensaje con Camellia y el password obtenido con la llave privada; guarda el resultado y elimina el archivo cifrado | Alerta y borra |
 | 13 | Validación SHA-384 final (5 pts) | Compara el SHA-384 del archivo descifrado con el del original | "Vulneración"; borra el archivo descifrado |
 
-Si todo es correcto, el receptor muestra **"SISTEMA LISTO: integridad confirmada"**. Si el contenido es un mensaje de texto, lo muestra en pantalla. El resultado también se envía de regreso al emisor.
+Si todo es correcto, el receptor muestra **"SISTEMA LISTO: integridad confirmada"**. Si el contenido es un mensaje de texto de máximo 10 000 bytes, lo muestra en pantalla (cambiando por `?` los caracteres de control, para que el texto no pueda alterar la consola); si es más largo, solo avisa que quedó en el archivo. `[XTZ-16]` El resultado también se envía de regreso al emisor.
 
 **Aclaración sobre el borrado del archivo cifrado `[XTZ-33]`.** La rúbrica indica que en el paso 10 se elimina el archivo cifrado. Sin embargo, el paso 11 necesita ese archivo para validar su SHA-512 y el paso 12 lo necesita para descifrar el mensaje. Por eso el equipo decidió **no borrarlo en el paso 10**: se elimina en cuanto deja de ser necesario, justo después de descifrar el mensaje (paso 12), o antes si alguna validación falla. La validación final SHA-384 se realiza sobre el archivo ya descifrado, como indicó el docente.
 
-**Nombre del archivo.** El receptor solo conserva el nombre del archivo y descarta cualquier ruta (por ejemplo `..\..\archivo`), cambia por `_` los caracteres no permitidos y le agrega fecha y hora al inicio (`20261201-170534-872762_foto.png`). Así nadie puede escribir fuera de la carpeta `recibidos` ni sobrescribir un archivo recibido antes. `[XTZ-36]`
+**Nombre del archivo.** El receptor solo conserva el nombre del archivo y descarta cualquier ruta (por ejemplo `..\..\archivo`), cambia por `_` los caracteres no permitidos, recorta los nombres muy largos sin perder la extensión y le agrega fecha y hora al inicio (`20261201-170534-872762_foto.png`). Así nadie puede escribir fuera de la carpeta `recibidos` ni sobrescribir un archivo recibido antes. `[XTZ-36]`
 
 Las comparaciones de hashes se hacen con `hmac.compare_digest` `[XTZ-40]`, que tarda lo mismo sin importar en qué carácter difieren los hashes.
 
@@ -172,6 +189,8 @@ El paquete viaja como JSON. Los datos binarios van en base64:
 | `sha384_original` | SHA-384 del mensaje original (hexadecimal) |
 | `sha512_cifrado` | SHA-512 del mensaje cifrado (hexadecimal) |
 | `blake2_password` | BLAKE2b del password cifrado (hexadecimal) |
+| `llave_emisor` | Llave pública RSA del emisor (PEM) |
+| `firma` | Firma RSA-PSS del nombre, `sha512_cifrado` y `blake2_password` (base64) |
 
 ### 3.7 Documentación segura
 Para cumplir el punto 14 de la rúbrica, el código fuente **no contiene comentarios que expliquen el funcionamiento de la seguridad**. Cada bloque relevante tiene solo un identificador corto `[XTZ-XX]`, y su explicación vive en este documento y en `docs/XTZ-REFERENCIA.md`. Quien obtenga solo el código no recibe una guía de cómo están construidos los mecanismos de protección.
@@ -189,19 +208,22 @@ Para cumplir el punto 14 de la rúbrica, el código fuente **no contiene comenta
 | XTZ-08 | cripto | `llave_publica_a_pem` / `pem_a_llave_publica` | Conversión de la llave pública a texto PEM y de regreso; rechaza llaves que no sean RSA de 2048 bits o más |
 | XTZ-09 | cripto | `cifrar_rsa` / `descifrar_rsa` | RSA con relleno OAEP y SHA-256 |
 | XTZ-40 | cripto | `hashes_iguales` | Comparación de hashes en tiempo constante |
-| XTZ-41 | cripto | `huella_llave` | Huella corta de la llave pública para compararla en las dos pantallas |
-| XTZ-10 | red | `PUERTO`, `TAMANO_BLOQUE`, `TAMANO_MAXIMO`, `TIEMPO_LIMITE`, `TIEMPO_MAXIMO_CONEXION` | Puerto 5000, bloques de 64 KB, máximo 150 MB, 30 s de espera sin datos y 5 minutos por conexión |
+| XTZ-41 | cripto | `huella_llave` | Huella de 128 bits de la llave pública para compararla en las dos pantallas |
+| XTZ-42 | cripto | `texto_firmado`, `firmar`, `firma_valida` | Firma digital RSA-PSS con SHA-256 |
+| XTZ-10 | red | `PUERTO`, `TAMANO_BLOQUE`, `TAMANO_MAXIMO`, `TIEMPO_LIMITE`, `TIEMPO_MAXIMO_CONEXION`, `TIEMPO_ESPERA_RESPUESTA` | Puerto 5000, bloques de 64 KB, máximo 150 MB, 30 s de espera sin datos, 15 minutos por conexión y 2 minutos de espera por la respuesta |
 | XTZ-11 | red | `recibir_todo` | Lee hasta que el otro lado termina de enviar, sin pasar del tamaño ni del tiempo máximo |
 | XTZ-12 | red | `enviar_y_recibir` | Una conexión por intercambio: envía, cierra escritura y espera respuesta |
 | XTZ-13 | red | `obtener_mac` | `ping` + `arp -a` para obtener la MAC de la contraparte |
 | XTZ-14 | red | `obtener_mi_ip` | IP local del receptor para mostrarla en pantalla |
 | XTZ-15 | red | `es_ip_valida` | Validación de la IP escrita por el usuario |
+| XTZ-16 | red | `texto_para_consola` | Texto recibido por la red sin caracteres de control antes de mostrarlo |
 | XTZ-20 | emisor | `a_base64` / `cambiar_un_byte` | Conversión a base64 y alteración de un bit (modo prueba) |
 | XTZ-21 | emisor | `conectar_con_receptor` | Paso 1 |
 | XTZ-22 | emisor | `capturar_contenido` | Paso 2 |
 | XTZ-23 | emisor | `armar_paquete` | Pasos 3 a 6 |
+| XTZ-43 | emisor | firma en `armar_paquete` | Firma del paquete con la llave privada del emisor |
 | XTZ-24 | emisor | `alterar_paquete` | Modo prueba |
-| XTZ-25 | emisor | `main` | Menú del emisor |
+| XTZ-25 | emisor | `main` | Llaves del emisor y menú |
 | XTZ-26 | emisor | `TAMANO_MAXIMO_ARCHIVO`, `pedir_ip`, `preguntar_si` | Límite de archivo y preguntas validadas al usuario |
 | XTZ-27 | emisor | `pedir_llave` / `confirmar_huella` | Petición, validación y confirmación de la llave pública |
 | XTZ-28 | emisor | `revisar_receptor` | Revisión de MAC y llave antes de cada envío |
@@ -209,10 +231,12 @@ Para cumplir el punto 14 de la rúbrica, el código fuente **no contiene comenta
 | XTZ-31 | receptor | `recibir_paquete` | Validación, revisión de repetición y manejo de errores de descifrado |
 | XTZ-32 | receptor | `procesar_paquete` | Pasos 9 a 13 |
 | XTZ-33 | receptor | comentario del paso 10 | Borrado pospuesto del archivo cifrado (ver 3.5) |
-| XTZ-34 | receptor | `atender` / `main` | Generación de llaves y atención de conexiones sin que el receptor se cierre |
+| XTZ-34 | receptor | `atender` / `atender_en_hilo` / `main` | Generación de llaves y atención de conexiones sin que el receptor se cierre |
 | XTZ-35 | receptor | `leer_paquete` | Validación del formato del paquete |
 | XTZ-36 | receptor | `limpiar_nombre` | Nombre de archivo seguro y único |
 | XTZ-37 | receptor | `PAQUETES_RECIBIDOS` | Protección contra repetición de paquetes |
+| XTZ-44 | receptor | `validar_emisor`, `PREGUNTA` | Validación de la firma y confirmación de la llave del emisor, una pregunta a la vez |
+| XTZ-45 | receptor | `MAXIMO_CONEXIONES`, `MAXIMO_POR_IP`, `CUPOS`, `CANDADO`, `tomar_cupo`, `soltar_cupo` | Un hilo por conexión (máximo 5, y 2 por equipo) y validación de paquetes de uno en uno |
 
 ### 3.8 Validaciones de seguridad
 Además de los pasos de la rúbrica, el sistema valida toda la información que recibe, ya sea del usuario o de la red. La regla es: **nada se usa sin revisarlo primero, y ningún error cierra el programa.**
@@ -226,29 +250,44 @@ Además de los pasos de la rúbrica, el sistema valida toda la información que 
 | Datos cifrados que no son base64 | Se decodifican en modo estricto (`validate=True`) | `[XTZ-35]` |
 | Nombre de archivo malicioso (`..`, rutas, `?`, `CON`, vacío) | Se limpia el nombre y se le agrega fecha y hora | `[XTZ-36]` |
 | Repetición de un paquete capturado (replay) | Se guarda el SHA-512 de cada paquete aceptado y se rechazan los repetidos | `[XTZ-37]` |
+| Paquete falso armado por alguien que conoce la llave pública del receptor | El paquete debe estar firmado por el emisor cuya huella se confirmó | `[XTZ-44]` |
+| Cambio del nombre o la extensión del archivo en el camino | El nombre va dentro de lo firmado | `[XTZ-43]`, `[XTZ-44]` |
+| Paquetes modificados para adivinar un mensaje capturado (oráculo de relleno CBC) | La firma se valida antes de descifrar | `[XTZ-44]` |
 | Password de un tamaño distinto al esperado | Después de descifrarlo, debe medir 32 bytes | `[XTZ-32]` |
 | Ataque de tiempo al comparar hashes | Comparación en tiempo constante | `[XTZ-40]` |
 | Conexión que no envía nada (congela al receptor) | Cada conexión tiene 30 s máximo de espera sin datos | `[XTZ-10]`, `[XTZ-34]` |
-| Conexión que manda un byte cada pocos segundos para no soltarse nunca | Cada conexión dura máximo 5 minutos en total | `[XTZ-10]`, `[XTZ-11]` |
+| Conexión que manda un byte cada pocos segundos para no soltarse nunca | Cada conexión dura máximo 15 minutos en total y se atiende en su propio hilo | `[XTZ-10]`, `[XTZ-11]`, `[XTZ-45]` |
+| Un equipo que abre muchas conexiones lentas para ocupar todos los lugares | Máximo 2 conexiones por equipo; las demás se cierran y los otros equipos se siguen atendiendo | `[XTZ-45]` |
+| Muchas conexiones abiertas al mismo tiempo | Máximo 5 a la vez en total; las demás se cierran | `[XTZ-45]` |
+| Paquetes con llaves nuevas para llenar la pantalla de preguntas o dejar al receptor esperando una respuesta | Solo se hace una pregunta de huella a la vez; mientras está pendiente, otras llaves nuevas se rechazan y el emisor confirmado sigue funcionando | `[XTZ-44]` |
 | Envío gigante para llenar la memoria | Máximo 150 MB por conexión | `[XTZ-11]` |
+| Mensaje de texto enorme que congela la consola | Solo se muestran en pantalla los mensajes de máximo 10 000 bytes | `[XTZ-32]` |
+| Mensaje con caracteres de control que borran la pantalla o escriben textos falsos | Se cambian por `?` antes de mostrarlo | `[XTZ-16]` |
 | Conexión cortada a medio envío o cualquier error inesperado | Se descarta esa conexión y el receptor sigue escuchando | `[XTZ-34]` |
 | Puerto ocupado por otro programa | Mensaje claro en vez de error | `[XTZ-34]` |
+| Equipo sin red al iniciar | Se muestra `127.0.0.1` en vez de cerrar el programa | `[XTZ-14]` |
 
 **Emisor**
 
 | Amenaza | Validación | ID |
 |---|---|---|
 | IP mal escrita | Se vuelve a pedir hasta que sea una IPv4 válida | `[XTZ-15]`, `[XTZ-26]` |
-| Llave pública falsa o débil | Debe ser RSA de 2048 bits o más | `[XTZ-08]` |
+| Llave pública falsa, débil o de un tipo no soportado | Debe ser RSA de 2048 bits o más; si no, se muestra el error sin cerrar el programa | `[XTZ-08]` |
 | Hombre en medio (alguien entrega su propia llave) | El usuario compara la huella de la llave con la que muestra el receptor | `[XTZ-27]`, `[XTZ-41]` |
-| Suplantación por ARP spoofing | Antes de cada envío se compara la MAC con la del paso 1 | `[XTZ-28]` |
+| Suplantación por ARP spoofing | Antes de cada envío se compara la MAC con la del paso 1; si no se puede leer, se avisa y se pregunta antes de enviar | `[XTZ-28]` |
 | Reinicio del receptor (llaves nuevas) | Se pide la llave antes de cada envío y se confirma la huella nueva | `[XTZ-28]` |
 | Mensaje vacío, archivo inexistente o de más de 100 MB | Se rechaza y se regresa al menú | `[XTZ-22]` |
 | Opción no válida en el menú o en el modo prueba | Se avisa y no se envía nada | `[XTZ-24]`, `[XTZ-25]` |
 | `ping` o `arp` que no responden | 5 segundos máximo por comando | `[XTZ-13]` |
-| Receptor falso que responde con datos gigantes o muy lentos | Las mismas reglas de 150 MB y 5 minutos se aplican a lo que recibe el emisor | `[XTZ-11]` |
+| Receptor falso que responde con datos gigantes o muy lentos | Las mismas reglas de 150 MB y 15 minutos se aplican a lo que recibe el emisor | `[XTZ-11]` |
+| Receptor falso que responde con caracteres de control o un texto enorme | Solo se muestran los primeros 1000 bytes de la respuesta, sin caracteres de control | `[XTZ-16]` |
 
-**Límites conocidos.** Los hashes comprueban **integridad**, no **autenticidad**: alguien que conozca la llave pública del receptor puede armar un paquete propio con hashes correctos. Para evitarlo haría falta firma digital del emisor, que no forma parte de la rúbrica. La comparación de la huella reduce el riesgo de que un tercero se haga pasar por el receptor. Además, el receptor atiende una conexión a la vez: cada conexión lenta se corta (30 s sin datos o 5 minutos en total), pero un atacante que las repite sin parar puede mantenerlo ocupado (negación de servicio). Eso se controla con un firewall, fuera del programa.
+**Límites conocidos.**
+- La seguridad depende de que las personas comparen de verdad las huellas (la del receptor en el emisor y la del emisor en el receptor). Si alguien contesta `s` sin comparar, un tercero podría hacerse pasar por cualquiera de los dos.
+- Un atacante con varios equipos (o que cambie su IP) todavía puede ocupar los 5 lugares con conexiones lentas (negación de servicio). Eso se controla con un firewall, fuera del programa.
+- La pregunta de la huella no tiene tiempo límite. Si nadie la contesta, el emisor deja de esperar a los 2 minutos; el emisor ya confirmado sí puede seguir enviando.
+- El SHA-384 del mensaje original viaja sin cifrar, porque así lo pide el paso 3. Quien espíe la red puede comprobar si el mensaje es uno que ya sospecha (por ejemplo "sí" o "no") calculando su SHA-384 y comparándolo. Tampoco va firmado (ver 3.4): un intermediario puede cambiarlo para provocar una alerta falsa de vulneración, pero nunca hacer que el receptor acepte un mensaje falso.
+- Con 5 envíos grandes al mismo tiempo, el receptor puede usar más de 1 GB de memoria mientras los recibe.
 
 ### 3.9 Pruebas realizadas
 
@@ -314,13 +353,55 @@ Además de los pasos de la rúbrica, el sistema valida toda la información que 
 | Fin de entrada y Ctrl+C en cada pregunta del emisor; Ctrl+C en el receptor | "Emisor cerrado" / "Receptor cerrado", sin errores | Correcto |
 | Revisión final de los logs y de `recibidos` | Ningún error de Python, ningún `.cifrado` sobrante | Correcto |
 
+**Pruebas de las correcciones del code review** en una sola computadora (3 de diciembre de 2026). Después de las pruebas anteriores se agregaron la firma del emisor, los hilos en el receptor (máximo 5 conexiones), el tope de 15 minutos y la huella de 128 bits. Por eso las filas de arriba que hablan de 5 minutos o de 50 conexiones atendidas corresponden a la versión anterior. Estas pruebas se hicieron con el receptor real en el puerto 5000 y paquetes armados con las funciones del emisor:
+
+| Prueba | Resultado esperado | Resultado |
+|---|---|---|
+| Paquete firmado, huella del emisor confirmada | Sistema listo | Correcto |
+| El mismo paquete otra vez | Rechazado por repetición | Correcto |
+| Las 3 alteraciones del modo prueba | Fallan BLAKE2, SHA-512 y SHA-384, cada una en su paso | Correcto |
+| Nombre cambiado de `reporte.pdf` a `reporte.pdf.exe` | Firma no válida, paquete rechazado | Correcto |
+| Bloque del mensaje cifrado alterado y SHA-512 recalculado (oráculo de relleno) | Firma no válida, rechazado antes de descifrar | Correcto |
+| Paquete de un atacante firmado con su propia llave, huella no confirmada (`n`) | Paquete rechazado | Correcto |
+| Envío del emisor legítimo después del atacante | Sistema listo sin volver a preguntar la huella | Correcto |
+| Llave del emisor basura, campo `firma` faltante, nombre con caracteres inválidos | Paquete rechazado | Correcto |
+| `mensaje.txt` de 20 000 bytes | Sistema listo, no se imprime en consola | Correcto |
+| Conexión lenta abierta y luego un envío normal | El envío se atiende de inmediato | Correcto |
+| 5 conexiones abiertas y una sexta | La sexta se cierra; al soltar las 5, el siguiente envío funciona | Correcto |
+| Llave de un tipo no soportado | Error `ValueError`, sin cerrar el programa | Correcto |
+| Nombre de 99 caracteres + `.pdf`, nombre de 150 caracteres terminado en `.`, nombre `...` | Conserva `.pdf`, sin punto final, `archivo` | Correcto |
+| Equipo sin red al obtener la IP | Regresa `127.0.0.1` | Correcto |
+| MAC que ya no se puede leer antes de un envío | Aviso; con `n` se cancela y con `s` continúa | Correcto |
+
+**Pruebas de la versión final en red virtual con Docker** (4 de diciembre de 2026). Se repitió la red de contenedores con Python 3.10 y `cryptography` 51, con el código real de `src/` sin cambios: un receptor, un emisor y varios equipos atacantes, cada uno con su propia IP y MAC. Resultado: todas las pruebas pasaron y no hubo ningún error de Python.
+
+| Prueba | Resultado esperado | Resultado |
+|---|---|---|
+| Emisor real: MAC del receptor y huellas | MAC capturada; la huella es igual en las dos pantallas | Correcto |
+| Texto con acentos, ñ y emoji; archivo binario de 1 MB | Sistema listo; el archivo llega idéntico (SHA-256 igual) | Correcto |
+| Las 3 alteraciones del modo prueba | Fallan BLAKE2, SHA-512 y SHA-384, cada una en su paso | Correcto |
+| Emisor reiniciado (llave nueva) | Aviso de llave nueva en el receptor; al confirmar, sistema listo | Correcto |
+| Paquete de un atacante con su propia llave, huella no confirmada | Rechazado | Correcto |
+| Nombre cambiado a `reporte.pdf.exe`; bloque alterado con SHA-512 recalculado | Firma no válida, rechazado | Correcto |
+| Firma faltante, firma que no es base64, llave del emisor basura, texto basura | Rechazado con su motivo (la llave basura: "la llave recibida no es valida") | Correcto |
+| Mismo paquete enviado dos veces | El segundo se rechaza por repetición | Correcto |
+| Nombres `../../evil.txt`, `..\..\evil2.txt`, `CON`, `...`, `a?b.txt` | Guardados dentro de `recibidos` con nombre limpio; nada fuera | Correcto |
+| Conexión lenta abierta y luego pedir la llave | Respuesta inmediata | Correcto |
+| Tercera conexión desde el mismo equipo | Se cierra; al soltar las otras 2, se vuelve a atender | Correcto |
+| Un equipo con 2 conexiones abiertas y otro equipo pide la llave | Respuesta inmediata al segundo equipo | Correcto |
+| 5 conexiones de 3 equipos y una sexta | La sexta se cierra | Correcto |
+| Llave nueva esperando respuesta y el emisor confirmado envía otro paquete | Sistema listo de inmediato | Correcto |
+| Otra llave nueva mientras hay una pregunta pendiente | Rechazado sin preguntar | Correcto |
+| Mensaje con caracteres de control (borrar pantalla, color, retorno de carro) | Sistema listo; en pantalla salen como `?` | Correcto |
+
 ### 3.10 Manual de uso
 1. Instalar dependencias: `pip install -r requirements.txt`
 2. En la computadora receptora: `python src\receptor.py`. Anotar la IP y la huella que muestra. Si aparece el aviso del firewall de Windows, permitir el acceso en redes privadas.
-3. En la computadora emisora: `python src\emisor.py` y escribir la IP del receptor.
+3. En la computadora emisora: `python src\emisor.py`. Anotar la huella de la llave del emisor que muestra al arrancar y escribir la IP del receptor.
 4. Comparar la huella que muestra el emisor con la del receptor. Si es igual, contestar `s`.
 5. Elegir en el menú: `1` mensaje, `2` archivo, `3` modo prueba.
-6. Los archivos recibidos quedan en la carpeta `recibidos`, con la fecha y hora al inicio del nombre.
+6. En el primer envío, el receptor muestra la huella de la llave del emisor. Si es igual a la del paso 3, contestar `s` en el receptor (antes de 2 minutos).
+7. Los archivos recibidos quedan en la carpeta `recibidos`, con la fecha y hora al inicio del nombre.
 
 ---
 

@@ -18,7 +18,9 @@ Docente: Arturo Ocampo Silva.
 - **Modo prueba** en el emisor para alterar el paquete a propósito y ver las alertas
 - **Validaciones** de todo lo que entra (paquetes, nombres de archivo, IP, llaves, archivos): ningún dato malformado cierra los programas
 - **Huella de la llave pública** para confirmar que se habla con el receptor correcto, y revisión de la MAC antes de cada envío
+- **Firma digital RSA-PSS del emisor**: el receptor solo acepta paquetes firmados por el emisor cuya huella confirmó
 - Rechazo de paquetes repetidos (replay)
+- El receptor atiende varias conexiones a la vez (máximo 2 por equipo y 5 en total): una conexión lenta no lo bloquea
 - Interfaz de consola con menú
 
 ## Cómo funciona
@@ -28,6 +30,7 @@ sequenceDiagram
     participant E as Emisor
     participant R as Receptor
     R->>R: Genera llaves RSA (pública y privada)
+    E->>E: Genera sus propias llaves RSA para firmar
     E->>E: Pide la IP y captura la MAC del receptor
     E->>R: Pide la llave pública
     R-->>E: Envía la llave pública
@@ -36,7 +39,9 @@ sequenceDiagram
     E->>E: Cifra el mensaje con Camellia (password aleatorio)
     E->>E: Cifra el password con RSA (llave pública)
     E->>E: SHA-512 del mensaje cifrado y BLAKE2 del password cifrado
-    E->>R: Envía el paquete
+    E->>E: Firma el nombre y los dos hashes con su llave privada
+    E->>R: Envía el paquete (con su llave pública y la firma)
+    R->>R: Valida la firma y confirma la huella del emisor
     R->>R: Valida BLAKE2 → descifra password → valida SHA-512
     R->>R: Descifra el mensaje → valida SHA-384
     R-->>E: Resultado (sistema listo o alerta)
@@ -48,9 +53,10 @@ sequenceDiagram
 3. Calcula el SHA-384 del mensaje original
 4. Genera un password aleatorio, cifra el mensaje con Camellia y cifra el password con RSA
 5. Calcula el SHA-512 del mensaje cifrado
-6. Calcula el BLAKE2 del password cifrado y envía todo
+6. Calcula el BLAKE2 del password cifrado, firma el paquete y envía todo
 
 ### Receptor
+0. Valida la firma del emisor y, la primera vez, pide confirmar la huella de su llave. Si algo falla: rechaza el paquete
 1. Valida el BLAKE2 del password cifrado. Si no coincide: **comunicación alterada**, borra el mensaje
 2. Descifra el password con su llave privada RSA
 3. Valida el SHA-512 del mensaje cifrado. Si no coincide: error, borra el mensaje
@@ -67,6 +73,7 @@ sequenceDiagram
 | Integridad del original | SHA-384 | |
 | Integridad del cifrado | SHA-512 | |
 | Integridad del password cifrado | BLAKE2b | |
+| Autenticidad del emisor | RSA-PSS | 2048 bits, SHA-256. Firma el nombre, el SHA-512 y el BLAKE2 |
 
 ## Requisitos
 - Python 3.10 o superior
@@ -89,10 +96,11 @@ pip install -r requirements.txt
    ```powershell
    python src\emisor.py
    ```
-   Escribir la IP del receptor, comparar la huella con la que muestra el receptor (si es igual, contestar `s`) y elegir una opción del menú:
+   Al arrancar muestra la **huella de la llave del emisor**. Escribir la IP del receptor, comparar la huella con la que muestra el receptor (si es igual, contestar `s`) y elegir una opción del menú:
    - `1` Enviar mensaje de texto
    - `2` Enviar archivo (se puede arrastrar el archivo a la terminal)
    - `3` Modo prueba: altera el password cifrado, el mensaje cifrado o el hash SHA-384 para ver cómo responde el receptor
+3. **En el primer envío**, el receptor muestra la huella de la llave del emisor. Compararla con la que muestra el emisor y, si es igual, contestar `s` en el receptor (hay 2 minutos antes de que el emisor deje de esperar).
 
 Los archivos recibidos quedan en la carpeta `recibidos\`, con la fecha y hora al inicio del nombre.
 
@@ -101,12 +109,15 @@ Los archivos recibidos quedan en la carpeta `recibidos\`, con la fecha y hora al
 - **"La llave del receptor cambió":** el receptor se reinició y generó llaves nuevas. Comparar la huella nueva y contestar `s`.
 - **"No se pudo abrir el puerto 5000":** ya hay un receptor abierto en esa computadora. Cerrarlo primero.
 - **"La MAC del receptor cambió":** otro equipo está respondiendo en esa IP. Revisar la red antes de enviar.
+- **"No se pudo revisar la MAC del receptor":** `ping` o `arp` no respondieron. Se puede enviar de todos modos (`s`) o cancelar.
+- **"La llave del emisor cambió" (en el receptor):** el emisor se reinició y generó llaves nuevas. Comparar la huella nueva y contestar `s`.
+- **"Hay otra llave de emisor esperando confirmación":** el receptor tiene una pregunta de huella sin contestar. Contestarla en el receptor y volver a enviar.
 
 ## Estructura
 ```
 hermes-seguro/
 ├── src/
-│   ├── cripto.py      Hashes, Camellia, RSA y huella de la llave
+│   ├── cripto.py      Hashes, Camellia, RSA, firma y huella de la llave
 │   ├── red.py         Conexión por sockets, MAC, IP y límites de red
 │   ├── emisor.py      Programa del emisor
 │   └── receptor.py    Programa del receptor
