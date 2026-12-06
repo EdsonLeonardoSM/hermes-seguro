@@ -58,11 +58,11 @@ _Pendiente._
 _Pendiente._
 
 ### 1.3 Introducción — Edson Leonardo Sánchez Montalvo
-Hoy casi toda la información que compartimos viaja por una red: mensajes, documentos, fotos, contraseñas. Cuando dos computadoras se comunican, lo normal es que los datos pasen por equipos que no controlamos (un router, un punto de acceso WiFi, otras computadoras de la misma red), y cualquiera de ellos podría leerlos o modificarlos sin que nos demos cuenta. Por eso la seguridad de la información se apoya en tres propiedades básicas: la **confidencialidad** (que solo el destinatario pueda leer el mensaje), la **integridad** (que el mensaje llegue exactamente como se envió) y la **autenticidad** (tener la certeza de con quién nos estamos comunicando).
+Hoy casi toda la información que compartimos viaja por una red: mensajes, documentos, fotos, contraseñas. Cuando dos computadoras se comunican, lo normal es que los datos pasen por equipos que no controlamos, como un router, un punto de acceso WiFi u otras computadoras de la misma red, y cualquiera de ellos podría leerlos o modificarlos sin que nos demos cuenta. Por eso la seguridad de la información se apoya en tres propiedades básicas: la **confidencialidad**, que solo el destinatario pueda leer el mensaje; la **integridad**, que el mensaje llegue exactamente como se envió; y la **autenticidad**, tener la certeza de con quién nos estamos comunicando.
 
 Durante el curso estudiamos las herramientas que permiten garantizar estas propiedades: el cifrado simétrico, el cifrado asimétrico, las funciones hash y las firmas digitales, además de los ataques que buscan romperlas, como la intercepción, la suplantación de identidad o la repetición de mensajes. Cada herramienta resuelve una parte del problema, pero ninguna lo resuelve sola. El cifrado simétrico es rápido pero necesita que las dos partes compartan una llave; el asimétrico resuelve cómo compartirla, pero es lento para datos grandes; y un hash detecta cambios, pero no dice quién hizo el cambio.
 
-En este proyecto desarrollamos **Hermes**, un sistema que combina estas herramientas para enviar mensajes y archivos entre dos computadoras de la misma red. El mensaje se cifra con Camellia, el password de ese cifrado se protege con RSA, y tres funciones hash distintas (SHA-384, SHA-512 y BLAKE2) permiten al receptor comprobar, paso por paso, que nada fue alterado en el camino. Si algo no coincide, el receptor alerta y borra el mensaje.
+En este proyecto desarrollamos **Hermes**, un sistema que combina estas herramientas para enviar mensajes y archivos entre dos computadoras de la misma red. El mensaje se cifra con Camellia, el password de ese cifrado se protege con RSA, y tres funciones hash distintas, SHA-384, SHA-512 y BLAKE2, permiten al receptor comprobar, paso por paso, que nada fue alterado en el camino. Si algo no coincide, el receptor alerta y borra el mensaje.
 
 Para mí, lo más valioso de este proyecto fue pasar de la teoría a un sistema que funciona entre dos equipos reales. Al implementarlo nos dimos cuenta de que la seguridad no depende solo de elegir buenos algoritmos, sino también de validar todo lo que llega por la red, de pensar en cómo un atacante podría abusar de cada parte del programa y de mantener el código lo bastante simple para poder revisarlo y corregirlo.
 
@@ -411,6 +411,18 @@ Además de los pasos de la rúbrica, el sistema valida toda la información que 
 | Archivo binario del emisor legítimo después del atacante | Sistema listo sin volver a preguntar la huella | Correcto |
 | Ctrl+C en el receptor; revisión de `recibidos` y del log | "Receptor cerrado"; solo los 2 archivos legítimos, ningún `.cifrado` sobrante, ningún error de Python | Correcto |
 
+**Prueba del receptor sin hilos en red virtual con Docker** (6 de diciembre de 2026). Se armó una red de contenedores con Python 3.10, la versión mínima, y `cryptography` 51: un receptor, un emisor y un equipo atacante, cada uno con su propia IP y MAC. El emisor fue el programa real `emisor.py`, contestando el menú con entradas automáticas. Se usó el código de `src/` sin cambios. Resultado: todas las pruebas pasaron y no hubo ningún error de Python.
+
+| Prueba | Resultado esperado | Resultado |
+|---|---|---|
+| Emisor real: MAC del receptor y huella | MAC igual a la real del contenedor; huella igual en las dos pantallas | Correcto |
+| Texto con acentos, ñ y emoji | Sistema listo; el texto se muestra igual en el receptor | Correcto |
+| Las 3 alteraciones del modo prueba desde el menú | Fallan BLAKE2, SHA-512 y SHA-384, cada una en su paso | Correcto |
+| Envío de un archivo desde el menú | Sistema listo; llega idéntico (SHA-256 igual) | Correcto |
+| Desde el equipo atacante: las 11 pruebas de la tabla anterior | Mismos resultados que en una sola computadora | Correcto |
+| Conexión que no envía nada y luego otro equipo pide la llave | El receptor suelta la conexión a los 30.0 s y después responde | Correcto |
+| Nombres `../../evil.txt`, `..\..\evil2.txt`, `CON`, `...`, `a?b.txt` | Guardados dentro de `recibidos` con nombre limpio; nada fuera | Correcto |
+
 ### 3.10 Manual de uso
 1. Instalar dependencias: `pip install -r requirements.txt`
 2. En la computadora receptora: `python src\receptor.py`. Anotar la IP y la huella que muestra. Si aparece el aviso del firewall de Windows, permitir el acceso en redes privadas.
@@ -441,7 +453,7 @@ Contra la **alteración de los datos** en el camino, la medida son las funciones
 
 Contra la **suplantación de identidad** y el ataque de **hombre en medio**, en el que un tercero entrega su propia llave pública, la medida es verificar la identidad de cada lado. Cada programa muestra la huella de su llave para que las personas la comparen, y el emisor vuelve a revisar la dirección MAC del receptor antes de cada envío, lo que detecta un **ARP spoofing** en la red local. Aquí también entendí el papel del factor humano: si alguien acepta la huella sin compararla, ninguna medida técnica lo protege.
 
-Contra la **repetición de mensajes** (replay), el receptor guarda el hash de cada paquete aceptado y rechaza los repetidos. Contra ataques más sutiles, como el **oráculo de relleno** sobre CBC o los **ataques de tiempo** al comparar hashes, la medida fue validar la firma antes de descifrar y comparar en tiempo constante. Y contra las **entradas maliciosas**, como nombres de archivo con rutas (`..\..\`), paquetes malformados o caracteres de control, la medida fue no confiar en nada que llegue por la red: todo se valida antes de usarse, y ningún error cierra el programa.
+Contra la **repetición de mensajes**, conocida como replay, el receptor guarda el hash de cada paquete aceptado y rechaza los repetidos. Contra ataques más sutiles, como el **oráculo de relleno** sobre CBC o los **ataques de tiempo** al comparar hashes, la medida fue validar la firma antes de descifrar y comparar en tiempo constante. Y contra las **entradas maliciosas**, como nombres de archivo con rutas del tipo `..\..\`, paquetes malformados o caracteres de control, la medida fue no confiar en nada que llegue por la red: todo se valida antes de usarse, y ningún error cierra el programa.
 
 Por último, aprendí que la seguridad también implica tomar decisiones. Contra la **negación de servicio** pusimos límites de tamaño y de tiempo a cada conexión, pero decidimos que el receptor atienda una conexión a la vez en lugar de usar hilos. Aceptamos un riesgo conocido a cambio de un código más simple, que cualquier integrante del equipo puede entender, revisar y modificar, y dejamos documentado ese riesgo y cómo se mitigaría con un firewall. Un sistema seguro no es el que tiene más controles, sino el que tiene los controles adecuados para sus amenazas, en varias capas, y que su equipo es capaz de entender y mantener.
 
