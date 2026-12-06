@@ -20,7 +20,7 @@ Docente: Arturo Ocampo Silva.
 - **Huella de la llave pública** para confirmar que se habla con el receptor correcto, y revisión de la MAC antes de cada envío
 - **Firma digital RSA-PSS del emisor**: el receptor solo acepta paquetes firmados por el emisor cuya huella confirmó
 - Rechazo de paquetes repetidos (replay)
-- El receptor atiende varias conexiones a la vez (máximo 2 por equipo y 5 en total): una conexión lenta no lo bloquea
+- Tiempos y tamaños máximos en cada conexión: ningún envío puede dejar al receptor esperando para siempre
 - Interfaz de consola con menú
 
 ## Cómo funciona
@@ -111,7 +111,6 @@ Los archivos recibidos quedan en la carpeta `recibidos\`, con la fecha y hora al
 - **"La MAC del receptor cambió":** otro equipo está respondiendo en esa IP. Revisar la red antes de enviar.
 - **"No se pudo revisar la MAC del receptor":** `ping` o `arp` no respondieron. Se puede enviar de todos modos (`s`) o cancelar.
 - **"La llave del emisor cambió" (en el receptor):** el emisor se reinició y generó llaves nuevas. Comparar la huella nueva y contestar `s`.
-- **"Hay otra llave de emisor esperando confirmación":** el receptor tiene una pregunta de huella sin contestar. Contestarla en el receptor y volver a enviar.
 
 ## Estructura
 ```
