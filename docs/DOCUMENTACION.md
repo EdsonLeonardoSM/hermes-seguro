@@ -58,7 +58,13 @@ _Pendiente._
 _Pendiente._
 
 ### 1.3 Introducción — Edson Leonardo Sánchez Montalvo
-_Pendiente._
+Hoy casi toda la información que compartimos viaja por una red: mensajes, documentos, fotos, contraseñas. Cuando dos computadoras se comunican, lo normal es que los datos pasen por equipos que no controlamos (un router, un punto de acceso WiFi, otras computadoras de la misma red), y cualquiera de ellos podría leerlos o modificarlos sin que nos demos cuenta. Por eso la seguridad de la información se apoya en tres propiedades básicas: la **confidencialidad** (que solo el destinatario pueda leer el mensaje), la **integridad** (que el mensaje llegue exactamente como se envió) y la **autenticidad** (tener la certeza de con quién nos estamos comunicando).
+
+Durante el curso estudiamos las herramientas que permiten garantizar estas propiedades: el cifrado simétrico, el cifrado asimétrico, las funciones hash y las firmas digitales, además de los ataques que buscan romperlas, como la intercepción, la suplantación de identidad o la repetición de mensajes. Cada herramienta resuelve una parte del problema, pero ninguna lo resuelve sola. El cifrado simétrico es rápido pero necesita que las dos partes compartan una llave; el asimétrico resuelve cómo compartirla, pero es lento para datos grandes; y un hash detecta cambios, pero no dice quién hizo el cambio.
+
+En este proyecto desarrollamos **Hermes**, un sistema que combina estas herramientas para enviar mensajes y archivos entre dos computadoras de la misma red. El mensaje se cifra con Camellia, el password de ese cifrado se protege con RSA, y tres funciones hash distintas (SHA-384, SHA-512 y BLAKE2) permiten al receptor comprobar, paso por paso, que nada fue alterado en el camino. Si algo no coincide, el receptor alerta y borra el mensaje.
+
+Para mí, lo más valioso de este proyecto fue pasar de la teoría a un sistema que funciona entre dos equipos reales. Al implementarlo nos dimos cuenta de que la seguridad no depende solo de elegir buenos algoritmos, sino también de validar todo lo que llega por la red, de pensar en cómo un atacante podría abusar de cada parte del programa y de mantener el código lo bastante simple para poder revisarlo y corregirlo.
 
 ---
 
@@ -95,7 +101,6 @@ El sistema usa **cifrado híbrido**:
 | `socket` (librería estándar) | Comunicación TCP entre emisor y receptor (puerto 5000) |
 | `subprocess` + comandos `ping` y `arp` | Captura de la dirección MAC de la contraparte |
 | `json` y `base64` (librería estándar) | Empaquetado de los datos que viajan por la red |
-| `threading` (librería estándar) | Atender varias conexiones a la vez en el receptor |
 
 En la versión actual de `cryptography`, Camellia está en el módulo `cryptography.hazmat.decrepit`. Desde la versión 47 se movió ahí, y por eso se pide esa versión como mínima.
 
@@ -128,7 +133,7 @@ Cada intercambio usa su propia conexión TCP: una para pedir la llave pública y
 
 El emisor también genera su propio par de llaves RSA al iniciar y muestra su huella. Con su llave privada firma cada paquete, y el receptor confirma la huella de la llave del emisor en el primer envío. Así cada lado confirma la identidad del otro.
 
-El receptor atiende cada conexión en su propio hilo, con máximo 5 conexiones a la vez y máximo 2 por equipo (IP). Así, una conexión lenta no bloquea a las demás y un solo equipo no puede ocupar todos los lugares. Los paquetes se validan de uno en uno para que la consola no se mezcle. `[XTZ-45]`
+El receptor atiende las conexiones de una en una: termina con una antes de aceptar la siguiente. Cada conexión tiene un tiempo límite, así que ninguna puede bloquearlo para siempre. `[XTZ-34]`
 
 ### 3.4 Emisor
 
@@ -156,7 +161,6 @@ El password nunca se muestra en pantalla ni viaja sin cifrar. Se genera uno nuev
 Al recibir el paquete, el receptor primero revisa su formato (sección 3.8). Después valida al emisor `[XTZ-44]`:
 - Revisa que la firma sea válida. Si no, rechaza el paquete: alguien cambió el nombre, los hashes o los datos cifrados.
 - Si la llave del emisor es nueva (primer envío, o el emisor se reinició), muestra su huella y pregunta si es igual a la que muestra el emisor. Si se contesta que no, rechaza el paquete.
-- Solo se hace una pregunta de huella a la vez. Mientras nadie la contesta, los paquetes de otra llave nueva se rechazan sin preguntar, y los del emisor ya confirmado se siguen atendiendo con normalidad.
 
 Esta validación ocurre antes de descifrar nada. Así, un atacante no puede mandar paquetes modificados para ir adivinando el contenido de un mensaje capturado a partir de las respuestas del receptor (ataque de oráculo de relleno sobre CBC).
 
@@ -228,15 +232,14 @@ Para cumplir el punto 14 de la rúbrica, el código fuente **no contiene comenta
 | XTZ-27 | emisor | `pedir_llave` / `confirmar_huella` | Petición, validación y confirmación de la llave pública |
 | XTZ-28 | emisor | `revisar_receptor` | Revisión de MAC y llave antes de cada envío |
 | XTZ-30 | receptor | `CARPETA_RECIBIDOS`, `borrar` | Carpeta de recepción y eliminación de archivos |
-| XTZ-31 | receptor | `recibir_paquete` | Validación, revisión de repetición y manejo de errores de descifrado |
+| XTZ-31 | receptor | `recibir_paquete` | Validación del emisor, revisión de repetición y manejo de errores de descifrado |
 | XTZ-32 | receptor | `procesar_paquete` | Pasos 9 a 13 |
 | XTZ-33 | receptor | comentario del paso 10 | Borrado pospuesto del archivo cifrado (ver 3.5) |
-| XTZ-34 | receptor | `atender` / `atender_en_hilo` / `main` | Generación de llaves y atención de conexiones sin que el receptor se cierre |
+| XTZ-34 | receptor | `atender` / `main` | Generación de llaves y atención de conexiones, de una en una, sin que el receptor se cierre |
 | XTZ-35 | receptor | `leer_paquete` | Validación del formato del paquete |
 | XTZ-36 | receptor | `limpiar_nombre` | Nombre de archivo seguro y único |
 | XTZ-37 | receptor | `PAQUETES_RECIBIDOS` | Protección contra repetición de paquetes |
-| XTZ-44 | receptor | `validar_emisor`, `PREGUNTA` | Validación de la firma y confirmación de la llave del emisor, una pregunta a la vez |
-| XTZ-45 | receptor | `MAXIMO_CONEXIONES`, `MAXIMO_POR_IP`, `CUPOS`, `CANDADO`, `tomar_cupo`, `soltar_cupo` | Un hilo por conexión (máximo 5, y 2 por equipo) y validación de paquetes de uno en uno |
+| XTZ-44 | receptor | `validar_emisor` | Validación de la firma y confirmación de la llave del emisor |
 
 ### 3.8 Validaciones de seguridad
 Además de los pasos de la rúbrica, el sistema valida toda la información que recibe, ya sea del usuario o de la red. La regla es: **nada se usa sin revisarlo primero, y ningún error cierra el programa.**
@@ -256,10 +259,8 @@ Además de los pasos de la rúbrica, el sistema valida toda la información que 
 | Password de un tamaño distinto al esperado | Después de descifrarlo, debe medir 32 bytes | `[XTZ-32]` |
 | Ataque de tiempo al comparar hashes | Comparación en tiempo constante | `[XTZ-40]` |
 | Conexión que no envía nada (congela al receptor) | Cada conexión tiene 30 s máximo de espera sin datos | `[XTZ-10]`, `[XTZ-34]` |
-| Conexión que manda un byte cada pocos segundos para no soltarse nunca | Cada conexión dura máximo 15 minutos en total y se atiende en su propio hilo | `[XTZ-10]`, `[XTZ-11]`, `[XTZ-45]` |
-| Un equipo que abre muchas conexiones lentas para ocupar todos los lugares | Máximo 2 conexiones por equipo; las demás se cierran y los otros equipos se siguen atendiendo | `[XTZ-45]` |
-| Muchas conexiones abiertas al mismo tiempo | Máximo 5 a la vez en total; las demás se cierran | `[XTZ-45]` |
-| Paquetes con llaves nuevas para llenar la pantalla de preguntas o dejar al receptor esperando una respuesta | Solo se hace una pregunta de huella a la vez; mientras está pendiente, otras llaves nuevas se rechazan y el emisor confirmado sigue funcionando | `[XTZ-44]` |
+| Conexión que manda un byte cada pocos segundos para no soltarse nunca | Cada conexión dura máximo 15 minutos en total | `[XTZ-10]`, `[XTZ-11]` |
+| Copia alterada de un paquete legítimo enviada antes que el original, para que el original se rechace como repetido | Un paquete solo cuenta como recibido si pasa todos los pasos | `[XTZ-37]` |
 | Envío gigante para llenar la memoria | Máximo 150 MB por conexión | `[XTZ-11]` |
 | Mensaje de texto enorme que congela la consola | Solo se muestran en pantalla los mensajes de máximo 10 000 bytes | `[XTZ-32]` |
 | Mensaje con caracteres de control que borran la pantalla o escriben textos falsos | Se cambian por `?` antes de mostrarlo | `[XTZ-16]` |
@@ -284,10 +285,9 @@ Además de los pasos de la rúbrica, el sistema valida toda la información que 
 
 **Límites conocidos.**
 - La seguridad depende de que las personas comparen de verdad las huellas (la del receptor en el emisor y la del emisor en el receptor). Si alguien contesta `s` sin comparar, un tercero podría hacerse pasar por cualquiera de los dos.
-- Un atacante con varios equipos (o que cambie su IP) todavía puede ocupar los 5 lugares con conexiones lentas (negación de servicio). Eso se controla con un firewall, fuera del programa.
-- La pregunta de la huella no tiene tiempo límite. Si nadie la contesta, el emisor deja de esperar a los 2 minutos; el emisor ya confirmado sí puede seguir enviando.
+- El receptor atiende una conexión a la vez. Un atacante que mande un byte cada pocos segundos puede tenerlo ocupado hasta 15 minutos por conexión, y mientras tanto el emisor real no puede enviar (negación de servicio). El equipo decidió aceptar este riesgo para que el código sea más fácil de entender y modificar: atender varias conexiones a la vez requiere hilos y candados para que no se mezclen los datos compartidos. En una red real esto se controla con un firewall, fuera del programa.
+- La pregunta de la huella no tiene tiempo límite, y mientras nadie la contesta el receptor no atiende otras conexiones. Si nadie la contesta, el emisor deja de esperar a los 2 minutos.
 - El SHA-384 del mensaje original viaja sin cifrar, porque así lo pide el paso 3. Quien espíe la red puede comprobar si el mensaje es uno que ya sospecha (por ejemplo "sí" o "no") calculando su SHA-384 y comparándolo. Tampoco va firmado (ver 3.4): un intermediario puede cambiarlo para provocar una alerta falsa de vulneración, pero nunca hacer que el receptor acepte un mensaje falso.
-- Con 5 envíos grandes al mismo tiempo, el receptor puede usar más de 1 GB de memoria mientras los recibe.
 
 ### 3.9 Pruebas realizadas
 
@@ -373,7 +373,7 @@ Además de los pasos de la rúbrica, el sistema valida toda la información que 
 | Equipo sin red al obtener la IP | Regresa `127.0.0.1` | Correcto |
 | MAC que ya no se puede leer antes de un envío | Aviso; con `n` se cancela y con `s` continúa | Correcto |
 
-**Pruebas de la versión final en red virtual con Docker** (4 de diciembre de 2026). Se repitió la red de contenedores con Python 3.10 y `cryptography` 51, con el código real de `src/` sin cambios: un receptor, un emisor y varios equipos atacantes, cada uno con su propia IP y MAC. Resultado: todas las pruebas pasaron y no hubo ningún error de Python.
+**Pruebas de la versión final en red virtual con Docker** (4 de diciembre de 2026). Se repitió la red de contenedores con Python 3.10 y `cryptography` 51, con el código real de `src/` sin cambios: un receptor, un emisor y varios equipos atacantes, cada uno con su propia IP y MAC. Resultado: todas las pruebas pasaron y no hubo ningún error de Python. Estas pruebas se hicieron cuando el receptor todavía usaba hilos; las filas sobre conexiones simultáneas, límite por equipo y preguntas de huella pendientes corresponden a esa versión (ver la siguiente tabla).
 
 | Prueba | Resultado esperado | Resultado |
 |---|---|---|
@@ -393,6 +393,23 @@ Además de los pasos de la rúbrica, el sistema valida toda la información que 
 | Llave nueva esperando respuesta y el emisor confirmado envía otro paquete | Sistema listo de inmediato | Correcto |
 | Otra llave nueva mientras hay una pregunta pendiente | Rechazado sin preguntar | Correcto |
 | Mensaje con caracteres de control (borrar pantalla, color, retorno de carro) | Sistema listo; en pantalla salen como `?` | Correcto |
+
+**Pruebas después de quitar los hilos del receptor** (6 de diciembre de 2026). Para que el código sea más fácil de entender y modificar, el receptor ahora atiende una conexión a la vez. Se probó con el receptor real en el puerto 5000 de una sola computadora, Python 3.12 y `cryptography` 51, con paquetes armados con las funciones del emisor:
+
+| Prueba | Resultado esperado | Resultado |
+|---|---|---|
+| Pedir la llave pública | Llega la llave y se puede leer | Correcto |
+| Copia con el SHA-384 alterado enviada antes que el paquete legítimo | Vulneración; después el legítimo se acepta (no cuenta como repetido) | Correcto |
+| Paquete legítimo con acentos y ñ, huella del emisor confirmada | Sistema listo | Correcto |
+| El mismo paquete otra vez | Rechazado por repetición | Correcto |
+| Password cifrado alterado / mensaje cifrado alterado | Fallan BLAKE2 y SHA-512 | Correcto |
+| Texto basura | Paquete rechazado | Correcto |
+| Mensaje cifrado vacío con firma y hashes válidos | No se pudo descifrar, mensaje borrado | Correcto |
+| Conexión cortada a medio envío y luego pedir la llave | El receptor sigue funcionando | Correcto |
+| Paquete de un atacante con su propia llave, huella no confirmada (`n`) | Rechazado | Correcto |
+| Nombre cambiado a `reporte.pdf.exe` | Firma no válida, rechazado | Correcto |
+| Archivo binario del emisor legítimo después del atacante | Sistema listo sin volver a preguntar la huella | Correcto |
+| Ctrl+C en el receptor; revisión de `recibidos` y del log | "Receptor cerrado"; solo los 2 archivos legítimos, ningún `.cifrado` sobrante, ningún error de Python | Correcto |
 
 ### 3.10 Manual de uso
 1. Instalar dependencias: `pip install -r requirements.txt`
@@ -416,7 +433,17 @@ _Pendiente._
 _Pendiente._
 
 ### 4.3 Conclusión — Edson Leonardo Sánchez Montalvo
-_Pendiente._
+Este proyecto me dejó claro que una medida de seguridad solo tiene sentido si responde a una vulnerabilidad concreta. Por eso, para cada amenaza que estudiamos, en Hermes buscamos un control específico.
+
+Contra la **intercepción del tráfico**, que amenaza la confidencialidad, la medida es el cifrado. Usamos cifrado híbrido: Camellia-256 cifra el contenido porque es rápido, y RSA-2048 con relleno OAEP protege el password, que es nuevo y aleatorio en cada envío. Así, aunque alguien capture el paquete completo, sin la llave privada del receptor no puede leer nada, y dos envíos del mismo archivo nunca se ven iguales.
+
+Contra la **alteración de los datos** en el camino, la medida son las funciones hash. Cada parte del paquete tiene su propio hash: BLAKE2 para el password cifrado, SHA-512 para el mensaje cifrado y SHA-384 para el mensaje original. El receptor valida cada uno antes de dar el siguiente paso y, si alguno no coincide, borra el mensaje. Aprendí que un hash por sí solo no basta, porque quien altera el mensaje también puede recalcular el hash; por eso agregamos la **firma digital** RSA-PSS del emisor, que nadie puede reproducir sin su llave privada.
+
+Contra la **suplantación de identidad** y el ataque de **hombre en medio**, en el que un tercero entrega su propia llave pública, la medida es verificar la identidad de cada lado. Cada programa muestra la huella de su llave para que las personas la comparen, y el emisor vuelve a revisar la dirección MAC del receptor antes de cada envío, lo que detecta un **ARP spoofing** en la red local. Aquí también entendí el papel del factor humano: si alguien acepta la huella sin compararla, ninguna medida técnica lo protege.
+
+Contra la **repetición de mensajes** (replay), el receptor guarda el hash de cada paquete aceptado y rechaza los repetidos. Contra ataques más sutiles, como el **oráculo de relleno** sobre CBC o los **ataques de tiempo** al comparar hashes, la medida fue validar la firma antes de descifrar y comparar en tiempo constante. Y contra las **entradas maliciosas**, como nombres de archivo con rutas (`..\..\`), paquetes malformados o caracteres de control, la medida fue no confiar en nada que llegue por la red: todo se valida antes de usarse, y ningún error cierra el programa.
+
+Por último, aprendí que la seguridad también implica tomar decisiones. Contra la **negación de servicio** pusimos límites de tamaño y de tiempo a cada conexión, pero decidimos que el receptor atienda una conexión a la vez en lugar de usar hilos. Aceptamos un riesgo conocido a cambio de un código más simple, que cualquier integrante del equipo puede entender, revisar y modificar, y dejamos documentado ese riesgo y cómo se mitigaría con un firewall. Un sistema seguro no es el que tiene más controles, sino el que tiene los controles adecuados para sus amenazas, en varias capas, y que su equipo es capaz de entender y mantener.
 
 ---
 
