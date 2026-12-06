@@ -3,7 +3,6 @@ import json
 import os
 import re
 import socket
-import threading
 from datetime import datetime
 
 import cripto
@@ -12,17 +11,27 @@ import red
 # [XTZ-30]
 CARPETA_RECIBIDOS = "recibidos"
 
+# [XTZ-32]
+TAMANO_MAXIMO_EN_CONSOLA = 10000
 
+# [XTZ-35]
+LARGO_HASHES = {"sha384_original": 96, "sha512_cifrado": 128, "blake2_password": 128}
+CAMPOS = {"nombre", "mensaje_cifrado", "password_cifrado", "llave_emisor", "firma"} | set(LARGO_HASHES)
+
+# [XTZ-37]
+PAQUETES_RECIBIDOS = set()
+
+# [XTZ-44]
+llave_emisor_confirmada = None
+
+
+# [XTZ-30]
 def borrar(ruta):
     if os.path.exists(ruta):
         os.remove(ruta)
 
 
 # [XTZ-35]
-LARGO_HASHES = {"sha384_original": 96, "sha512_cifrado": 128, "blake2_password": 128}
-CAMPOS = {"nombre", "mensaje_cifrado", "password_cifrado", "llave_emisor", "firma"} | set(LARGO_HASHES)
-
-
 def leer_paquete(datos):
     try:
         paquete = json.loads(datos)
@@ -64,14 +73,7 @@ def limpiar_nombre(nombre):
     return f"{fecha}_{nombre}"
 
 
-# [XTZ-37]
-PAQUETES_RECIBIDOS = set()
-
 # [XTZ-44]
-llave_emisor_confirmada = None
-PREGUNTA = threading.Lock()
-
-
 def validar_emisor(paquete, firma, llave_emisor):
     global llave_emisor_confirmada
     texto = cripto.texto_firmado(paquete["nombre"], paquete["sha512_cifrado"], paquete["blake2_password"])
@@ -81,20 +83,15 @@ def validar_emisor(paquete, firma, llave_emisor):
     pem_emisor = paquete["llave_emisor"].encode("utf-8")
     if pem_emisor == llave_emisor_confirmada:
         return None
-    if not PREGUNTA.acquire(blocking=False):
-        return "ALERTA: hay otra llave de emisor esperando confirmacion. Paquete rechazado."
-    try:
-        print("\n=== FIRMA: Confirmacion de la llave del emisor ===")
-        if llave_emisor_confirmada:
-            print("AVISO: la llave del emisor cambio (¿se reinicio el emisor?)")
-        print(f"Huella de la llave del emisor: {cripto.huella_llave(pem_emisor)}")
-        respuesta = input("¿Es igual a la huella que muestra el emisor? (s/n): ")
-        if respuesta.strip().lower() != "s":
-            return "ALERTA: la llave del emisor no fue confirmada. Paquete rechazado."
-        llave_emisor_confirmada = pem_emisor
-        return None
-    finally:
-        PREGUNTA.release()
+    print("\n=== FIRMA: Confirmacion de la llave del emisor ===")
+    if llave_emisor_confirmada:
+        print("AVISO: la llave del emisor cambio (¿se reinicio el emisor?)")
+    print(f"Huella de la llave del emisor: {cripto.huella_llave(pem_emisor)}")
+    respuesta = input("¿Es igual a la huella que muestra el emisor? (s/n): ")
+    if respuesta.strip().lower() != "s":
+        return "ALERTA: la llave del emisor no fue confirmada. Paquete rechazado."
+    llave_emisor_confirmada = pem_emisor
+    return None
 
 
 # [XTZ-31]
@@ -108,32 +105,24 @@ def recibir_paquete(datos, llave_privada):
     if error_emisor:
         return error_emisor
 
-    with CANDADO:
-        print("\n=== FIRMA: Validacion de la firma y la llave del emisor ===")
-        print("Firma correcta y llave del emisor confirmada")
-        if paquete["sha512_cifrado"] in PAQUETES_RECIBIDOS:
-            return "ALERTA: este paquete ya se habia recibido antes (repeticion). Rechazado."
+    print("\n=== FIRMA: Validacion de la firma y la llave del emisor ===")
+    print("Firma correcta y llave del emisor confirmada")
+    if paquete["sha512_cifrado"] in PAQUETES_RECIBIDOS:
+        return "ALERTA: este paquete ya se habia recibido antes (repeticion). Rechazado."
 
-        os.makedirs(CARPETA_RECIBIDOS, exist_ok=True)
-        nombre = limpiar_nombre(paquete["nombre"])
-        ruta_cifrado = os.path.join(CARPETA_RECIBIDOS, nombre + ".cifrado")
-        ruta_descifrado = os.path.join(CARPETA_RECIBIDOS, nombre)
+    os.makedirs(CARPETA_RECIBIDOS, exist_ok=True)
+    nombre = limpiar_nombre(paquete["nombre"])
+    ruta_cifrado = os.path.join(CARPETA_RECIBIDOS, nombre + ".cifrado")
+    ruta_descifrado = os.path.join(CARPETA_RECIBIDOS, nombre)
 
-        try:
-            resultado = procesar_paquete(
-                paquete, mensaje_cifrado, password_cifrado, llave_privada, ruta_cifrado, ruta_descifrado
-            )
-        except Exception:
-            borrar(ruta_cifrado)
-            borrar(ruta_descifrado)
-            return "ALERTA: no se pudo descifrar, comunicacion alterada. Mensaje borrado."
-
-        if resultado.startswith("SISTEMA LISTO"):
-            PAQUETES_RECIBIDOS.add(paquete["sha512_cifrado"])
-        return resultado
-
-
-TAMANO_MAXIMO_EN_CONSOLA = 10000
+    try:
+        return procesar_paquete(
+            paquete, mensaje_cifrado, password_cifrado, llave_privada, ruta_cifrado, ruta_descifrado
+        )
+    except (ValueError, OSError):
+        borrar(ruta_cifrado)
+        borrar(ruta_descifrado)
+        return "ALERTA: no se pudo descifrar, comunicacion alterada. Mensaje borrado."
 
 
 # [XTZ-32]
@@ -177,6 +166,7 @@ def procesar_paquete(paquete, mensaje_cifrado, password_cifrado, llave_privada, 
         borrar(ruta_descifrado)
         return "VULNERACION: el mensaje no es el original (SHA-384 no coincide). Mensaje borrado."
     print("SHA-384 correcto")
+    PAQUETES_RECIBIDOS.add(paquete["sha512_cifrado"])
 
     if paquete["nombre"] == "mensaje.txt":
         if len(mensaje) <= TAMANO_MAXIMO_EN_CONSOLA:
@@ -184,33 +174,6 @@ def procesar_paquete(paquete, mensaje_cifrado, password_cifrado, llave_privada, 
         else:
             print("Mensaje recibido: es muy largo para mostrarlo, revisa el archivo")
     return f"SISTEMA LISTO: integridad confirmada. Archivo: {ruta_descifrado}"
-
-
-# [XTZ-45]
-MAXIMO_CONEXIONES = 5
-MAXIMO_POR_IP = 2
-CUPOS = threading.BoundedSemaphore(MAXIMO_CONEXIONES)
-CANDADO = threading.Lock()
-CONEXIONES_POR_IP = {}
-CANDADO_IP = threading.Lock()
-
-
-def tomar_cupo(ip):
-    with CANDADO_IP:
-        if CONEXIONES_POR_IP.get(ip, 0) >= MAXIMO_POR_IP:
-            return f"ese equipo ya tiene {MAXIMO_POR_IP} conexiones abiertas"
-        if not CUPOS.acquire(blocking=False):
-            return f"hay {MAXIMO_CONEXIONES} conexiones abiertas"
-        CONEXIONES_POR_IP[ip] = CONEXIONES_POR_IP.get(ip, 0) + 1
-    return None
-
-
-def soltar_cupo(ip):
-    with CANDADO_IP:
-        CONEXIONES_POR_IP[ip] -= 1
-        if CONEXIONES_POR_IP[ip] == 0:
-            del CONEXIONES_POR_IP[ip]
-        CUPOS.release()
 
 
 # [XTZ-34]
@@ -226,16 +189,6 @@ def atender(conexion, direccion, llave_privada, pem):
     resultado = recibir_paquete(datos, llave_privada)
     print(f"\n>>> {resultado}")
     conexion.sendall(resultado.encode("utf-8"))
-
-
-def atender_en_hilo(conexion, direccion, llave_privada, pem):
-    try:
-        with conexion:
-            atender(conexion, direccion, llave_privada, pem)
-    except Exception as error:
-        print(f"\nConexion de {direccion[0]} descartada: {error}")
-    finally:
-        soltar_cupo(direccion[0])
 
 
 def main():
@@ -262,14 +215,11 @@ def main():
             except TimeoutError:
                 continue
 
-            motivo = tomar_cupo(direccion[0])
-            if motivo:
-                print(f"\nConexion de {direccion[0]} rechazada: {motivo}")
-                conexion.close()
-                continue
-            threading.Thread(
-                target=atender_en_hilo, args=(conexion, direccion, llave_privada, pem), daemon=True
-            ).start()
+            try:
+                with conexion:
+                    atender(conexion, direccion, llave_privada, pem)
+            except Exception as error:
+                print(f"\nConexion de {direccion[0]} descartada: {error}")
 
 
 if __name__ == "__main__":

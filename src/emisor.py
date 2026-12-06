@@ -55,7 +55,7 @@ def conectar_con_receptor():
     else:
         print("MAC del receptor: no encontrada (revisa que esten en la misma red)")
 
-    pem, llave_publica = pedir_llave(ip)
+    pem, _ = pedir_llave(ip)
     print("Llave publica RSA recibida:")
     print(red.texto_para_consola(pem))
     if not confirmar_huella(pem):
