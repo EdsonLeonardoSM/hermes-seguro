@@ -467,19 +467,26 @@ Después en la red virtual con Docker, con Python 3.10 y cryptography 51: un rec
 
 **Requisitos:**
 
-- Python 3.10 o superior.
+- Python 3.10 o superior en las dos computadoras.
 - Dos computadoras en la misma red, por ejemplo el mismo WiFi o el hotspot de un celular.
 
-**Instalación:** abrir PowerShell en la carpeta hermes-seguro e instalar las dependencias con el comando pip install -r requirements.txt
+**Instalación:** en cada computadora, abrir una terminal dentro de la carpeta hermes-seguro e instalar las dependencias con el comando pip install -r requirements.txt
 
 **Uso:**
 
-1. En la computadora receptora, que se abre primero: python src\\receptor.py. Muestra su IP y la huella de su llave pública, y se queda esperando. Anotar la IP y la huella. Si aparece el aviso del firewall de Windows, permitir el acceso en redes privadas.
-2. En la computadora emisora: python src\\emisor.py. Al arrancar muestra la huella de la llave del emisor; anotarla. Después escribir la IP del receptor.
-3. Comparar la huella que muestra el emisor con la del receptor. Si es igual, contestar s.
+1. Receptor, primero: python src/receptor.py. Muestra su IP y la huella de su llave pública, y se queda esperando. Anotar la IP y la huella. Si aparece el aviso del firewall de Windows, permitir el acceso en redes privadas.
+2. Emisor: python src/emisor.py. Al arrancar muestra la huella de su propia llave; anotarla. Después escribir la IP del receptor.
+3. Primera huella: el emisor muestra la huella del receptor. Compararla con la que aparece en la pantalla del receptor y, si es igual, contestar s en el emisor.
 4. Elegir en el menú: 1 para enviar un mensaje de texto, 2 para enviar un archivo, que se puede arrastrar a la terminal, o 3 para el modo prueba, que altera el password cifrado, el mensaje cifrado o el hash SHA-384 para ver cómo responde el receptor.
-5. En el primer envío, el receptor muestra la huella de la llave del emisor. Si es igual a la del paso 2, contestar s en el receptor. Hay 2 minutos antes de que el emisor deje de esperar.
-6. Los archivos recibidos quedan en la carpeta recibidos, con la fecha y hora al inicio del nombre.
+5. Segunda huella, solo en el primer envío: el receptor muestra la huella del emisor. Compararla con la del paso 2 y contestar s en el receptor. Hay 2 minutos antes de que el emisor deje de esperar.
+6. El resultado aparece en las dos pantallas. Los archivos recibidos quedan en la carpeta recibidos del receptor, con la fecha y hora al inicio del nombre.
+
+**Diferencias según el sistema operativo:**
+
+- Windows: funcionan tanto src/receptor.py como src\\receptor.py. Es el sistema en el que se probó con dos computadoras.
+- Mac y Linux: normalmente los comandos son python3 y pip3 en lugar de python y pip.
+- Linux reciente, como Ubuntu o Debian: pip install puede mostrar el error externally-managed-environment. En ese caso primero se crea un entorno virtual con python3 -m venv .venv, se activa con source .venv/bin/activate y después se instala con pip install -r requirements.txt.
+- Captura de la MAC: el programa usa los comandos ping y arp. Algunos sistemas no traen arp instalado o lo muestran en otro formato; en ese caso el emisor muestra “MAC del receptor: no encontrada” y sigue funcionando, pero no puede revisar si la MAC cambia antes de cada envío.
 
 **Problemas comunes:**
 
@@ -491,6 +498,7 @@ Después en la red virtual con Docker, con Python 3.10 y cryptography 51: un rec
 | “La MAC del receptor cambió” | Otro equipo está respondiendo en esa IP. Revisar la red antes de enviar. |
 | “No se pudo revisar la MAC del receptor” | ping o arp no respondieron. Se puede enviar de todos modos con s o cancelar. |
 | “La llave del emisor cambió”, en el receptor | El emisor se reinició y generó llaves nuevas. Comparar la huella nueva y contestar s. |
+| Error externally-managed-environment al instalar | Crear y activar un entorno virtual como se explica arriba y volver a instalar. |
 
 ---
 
